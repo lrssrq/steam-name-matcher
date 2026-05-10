@@ -134,6 +134,15 @@ def search(query, lang=None, limit=20):
             else:
                 r["_boost"] = 0
 
+        # 多词查询过滤：要求大部分词在结果中出现
+        q_words = cleaned.lower().split()
+        if len(q_words) >= 4:
+            threshold = min(len(q_words), max(3, len(q_words) * 2 // 3))
+            results = [
+                r for r in results
+                if _word_match_count(q_words, r["name"], r["localized"]) >= threshold
+            ]
+
         results.sort(key=lambda r: r["_boost"], reverse=True)
         for r in results:
             del r["_boost"]
@@ -252,6 +261,11 @@ def set_state(key, value):
     """, (key, str(value)))
     conn.commit()
     conn.close()
+
+
+def _word_match_count(query_words, name, localized):
+    text = (name + " " + " ".join(localized.values())).lower()
+    return sum(1 for w in query_words if w in text)
 
 
 def _clean_query(q):
