@@ -11,11 +11,11 @@ _CAMEL = re.compile(r'(?<=[a-z])(?=[A-Z])')
 
 
 def _normalize_fts(text):
-    """统一索引和查询的文本格式：小写、字母-数字分拆、驼峰分拆、断字符替换"""
+    """统一索引和查询的文本格式：字母-数字分拆、驼峰分拆、断字符替换"""
     text = text.replace('-', ' ').replace(':', ' ')
     text = _CAMEL.sub(' ', text)
     text = _ALPHA_NUM.sub(' ', text)
-    return text.lower()
+    return text
 
 
 def get_conn():
@@ -106,7 +106,7 @@ def search(query, lang=None, limit=20):
         if len(cleaned) < 3:
             rows = _search_like(conn, cleaned, lang, limit)
         else:
-            rows = _search_fts(conn, cleaned, lang, limit)
+            rows = _search_fts(conn, cleaned, lang, max(limit, 200))
 
         results = []
         for row in rows:
