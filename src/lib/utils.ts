@@ -23,18 +23,19 @@ export function parseLines(text: string, stripPrices = false): string[] {
     .filter((line): line is string => line !== null && line.length > 0);
 }
 
-export function formatBbcode(appId: number): string {
-  return `[url]${STEAM_STORE_URL}/${appId}[/url]`;
+export function formatBbcode(appId: number, name?: string): string {
+  const link = `${STEAM_STORE_URL}/${appId}`;
+  return name ? `[url=${name}]${link}[/url]` : `[url]${link}[/url]`;
 }
 
 export function computeBbcode(
   lines: string[],
-  selected: Map<number, { app_id: number }>,
+  selected: Map<number, { app_id: number; name?: string }>,
 ): string {
   return lines
     .map((_, i) => {
       const game = selected.get(i);
-      return game ? formatBbcode(game.app_id) : null;
+      return game ? formatBbcode(game.app_id, game.name) : null;
     })
     .filter(Boolean)
     .join("\n");
