@@ -6,6 +6,16 @@ import config
 logger = logging.getLogger(__name__)
 
 _FTS_SPECIAL = re.compile(r'["\'*+\-():^]')
+_ALPHA_NUM = re.compile(r'(?<=[a-zA-Z])(?=\d)|(?<=\d)(?=[a-zA-Z])')
+_CAMEL = re.compile(r'(?<=[a-z])(?=[A-Z])')
+
+
+def _normalize_fts(text):
+    """统一索引和查询的文本格式：字母-数字分拆、驼峰分拆、断字符替换"""
+    text = text.replace('-', ' ').replace(':', ' ')
+    text = _CAMEL.sub(' ', text)
+    text = _ALPHA_NUM.sub(' ', text)
+    return text
 
 
 def get_conn():
@@ -76,7 +86,7 @@ def insert_app(app_id, name, names_dict, change_number=0):
     conn.execute("DELETE FROM apps_fts WHERE rowid = ?", (app_id,))
     conn.execute(
         "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)",
-        (app_id, name, localized_concat)
+        (app_id, _normalize_fts(name), _normalize_fts(localized_concat))
     )
 
     conn.commit()
@@ -87,7 +97,7 @@ def search(query, lang=None, limit=20):
     if not query or not query.strip():
         return []
 
-    cleaned = _clean_query(query)
+    cleaned = _clean_query(_normalize_fts(query))
     if not cleaned:
         return []
 
@@ -218,7 +228,7 @@ def rebuild_fts():
         localized = " ".join(r["name"] for r in names_rows if r["name"])
         conn.execute(
             "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)",
-            (row["app_id"], row["name"], localized)
+            (row["app_id"], _normalize_fts(row["name"]), _normalize_fts(localized))
         )
         count += 1
     conn.commit()
