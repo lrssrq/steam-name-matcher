@@ -52,10 +52,9 @@ def _get_proxy():
 
 
 def _create_client():
-    proxy = config.HTTP_PROXY
-    if proxy:
-        os.environ.setdefault("HTTP_PROXY", proxy)
-        os.environ.setdefault("HTTPS_PROXY", proxy)
+    if config.USE_PROXY and config.HTTP_PROXY:
+        os.environ.setdefault("HTTP_PROXY", config.HTTP_PROXY)
+        os.environ.setdefault("HTTPS_PROXY", config.HTTP_PROXY)
     client = SteamClient()
     client.anonymous_login()
     client.verbose_debug = False

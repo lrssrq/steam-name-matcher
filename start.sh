@@ -1,7 +1,5 @@
 #!/bin/sh
 
-export USE_PROXY=false
-
 if ! python -c "
 from db import init_db, get_conn
 init_db()
