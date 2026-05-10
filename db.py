@@ -134,13 +134,22 @@ def search(query, lang=None, limit=20):
             else:
                 r["_boost"] = 0
 
-        # 过滤无关噪声：多词查询要求至少 2 个词作为完整子串命中
+        # 过滤无关噪声
         orig_words = query.strip().lower().split()
         if len(orig_words) >= 2:
             results = [
                 r for r in results
                 if _orig_word_hits(orig_words, r["name"], r["localized"]) >= 2
             ]
+        elif len(orig_words) == 1:
+            norm_parts = cleaned.lower().split()
+            if len(norm_parts) >= 3:
+                q_compact = orig_words[0]  # "NBA2K26" — 无空格原文
+                results = [
+                    r for r in results
+                    if _norm_part_hits(norm_parts, r["name"], r["localized"]) >= 2
+                    and _compact_substring(q_compact, r["name"], r["localized"])
+                ]
 
         results.sort(key=lambda r: r["_boost"], reverse=True)
         for r in results:
@@ -266,6 +275,21 @@ def _orig_word_hits(orig_words, name, localized):
     """原始查询词作为完整子串在结果中的命中数"""
     text = (name + " " + " ".join(localized.values())).lower()
     return sum(1 for w in orig_words if w.lower() in text)
+
+
+def _norm_part_hits(norm_parts, name, localized):
+    """归一化后的子词在结果中的命中数"""
+    text = (name + " " + " ".join(localized.values())).lower()
+    return sum(1 for p in norm_parts if p in text)
+
+
+def _compact_substring(word, name, localized):
+    """无空格原文是否是结果名（去分隔符）的子串"""
+    compact_q = word.lower()
+    def compact(s):
+        return _normalize_fts(s).lower().replace(" ", "")
+    texts = [compact(n) for n in [name] + list(localized.values())]
+    return any(compact_q in t for t in texts)
 
 
 def _clean_query(q):
