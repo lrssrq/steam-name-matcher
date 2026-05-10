@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GameResult, LineSearchStatus } from "@/types/game";
 import { DEBOUNCE_MS, SEARCH_CONCURRENCY } from "@/lib/constants";
-import { searchGame, TurnstileError } from "@/lib/api";
+import { searchGame, verifyTurnstile, TurnstileError } from "@/lib/api";
 import { parseLines, computeBbcode, processWithConcurrency } from "@/lib/utils";
 import GameResultCard from "./game-result-card";
 import BbcodeOutput from "./bbcode-output";
@@ -22,9 +22,8 @@ export default function GameMatcher() {
     Map<string, { result: LineSearchStatus; selected?: GameResult }>
   >(new Map());
 
-  // Verified once per session; token auto-refreshes in background
   const [isVerified, setIsVerified] = useState(false);
-  const turnstileTokenRef = useRef<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
 
   const [stripPrices, setStripPrices] = useState(false);
 
@@ -62,7 +61,6 @@ export default function GameMatcher() {
     abortRef.current = controller;
 
     const cache = cacheRef.current;
-    const token = turnstileTokenRef.current ?? undefined;
 
     const newResults = new Map<number, LineSearchStatus>();
     const newSelected = new Map<number, GameResult>();
@@ -97,7 +95,7 @@ export default function GameMatcher() {
         if (controller.signal.aborted) return;
         const { query, index: i } = job;
         try {
-          const games = await searchGame(query, controller.signal, token);
+          const games = await searchGame(query, controller.signal);
           if (controller.signal.aborted) return;
           if (games.length > 0) {
             newResults.set(i, { status: "found", games });
@@ -151,11 +149,7 @@ export default function GameMatcher() {
       });
 
       try {
-        const games = await searchGame(
-          query,
-          undefined,
-          turnstileTokenRef.current ?? undefined,
-        );
+        const games = await searchGame(query);
         setResults((prev) => {
           const next = new Map(prev);
           if (games.length > 0) {
@@ -206,9 +200,14 @@ export default function GameMatcher() {
     [results, lines.length],
   );
 
-  const handleVerify = useCallback((token: string) => {
-    turnstileTokenRef.current = token;
-    setIsVerified(true);
+  // Exchange Turnstile token for session cookie, then unlock search
+  const handleVerify = useCallback(async (token: string) => {
+    setVerifying(true);
+    const ok = await verifyTurnstile(token);
+    if (ok) {
+      setIsVerified(true);
+    }
+    setVerifying(false);
   }, []);
 
   return (
@@ -274,11 +273,13 @@ export default function GameMatcher() {
         </div>
       </div>
 
-      {/* Turnstile (shown once until verified) */}
+      {/* Turnstile — verify once, exchange token for session cookie */}
       {lines.length > 0 && !isVerified && (
         <div className="bg-steam-surface/50 rounded-lg border border-steam-warning/20 p-4">
           <p className="text-sm text-steam-text mb-2">
-            Complete verification to search
+            {verifying
+              ? "Verifying..."
+              : "Complete verification to search"}
           </p>
           <TurnstileWidget onVerify={handleVerify} />
         </div>
