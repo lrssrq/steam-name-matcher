@@ -165,7 +165,7 @@ export default function GameResultCard({
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={(e) => e.stopPropagation()}
-                    className="flex-1 truncate text-steam-accent hover:underline"
+                    className="truncate text-steam-accent hover:underline"
                   >
                     {game.name}
                   </a>

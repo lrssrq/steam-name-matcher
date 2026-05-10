@@ -190,6 +190,7 @@ export default function GameMatcher() {
     const ok = await verifyTurnstile(token);
     if (ok) {
       setIsVerified(true);
+      setSearchTrigger((n) => n + 1);
     }
     setVerifying(false);
   }, []);
