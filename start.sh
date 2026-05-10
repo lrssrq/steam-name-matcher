@@ -1,6 +1,15 @@
 #!/bin/sh
 
-if ! python -c "from db import get_conn; c=get_conn(); r=c.execute('SELECT COUNT(*) FROM apps').fetchone()[0]; c.close(); exit(0 if r > 0 else 1)"; then
+export USE_PROXY=false
+
+if ! python -c "
+from db import init_db, get_conn
+init_db()
+c = get_conn()
+n = c.execute('SELECT COUNT(*) FROM apps').fetchone()[0]
+c.close()
+exit(0 if n > 0 else 1)
+"; then
     echo "Database empty, running full init..."
     python init_db.py
 fi
