@@ -54,13 +54,7 @@ DATABASE=/data/steam_names.db
 USE_PROXY=false
 ```
 
-5. 首次部署后，用 Railway SSH 执行初始化：
-
-```bash
-python init_db.py
-```
-
-数据库在 Volume 里持久化，后续 `git push` 自动部署不会丢失数据。
+启动时自动检测数据库，空库则自动跑全量初始化（首次部署耗时较长，后续秒启动）。数据在 Volume 里持久化，后续部署不会丢失。
 
 ### CLI
 
