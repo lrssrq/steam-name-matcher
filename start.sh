@@ -15,5 +15,7 @@ fi
 
 python -c "from db import _ensure_fts; _ensure_fts()"
 
+python -u init_db.py --sync &
+
 python -u scheduler_daemon.py &
 exec gunicorn -w 2 -b 0.0.0.0:${PORT:-5000} --access-logfile - --error-logfile - app:app
