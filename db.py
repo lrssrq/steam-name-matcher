@@ -11,11 +11,11 @@ _CAMEL = re.compile(r'(?<=[a-z])(?=[A-Z])')
 
 
 def _normalize_fts(text):
-    """统一索引和查询的文本格式：字母-数字分拆、驼峰分拆、断字符替换"""
+    """统一索引和查询的文本格式：小写、字母-数字分拆、驼峰分拆、断字符替换"""
     text = text.replace('-', ' ').replace(':', ' ')
     text = _CAMEL.sub(' ', text)
     text = _ALPHA_NUM.sub(' ', text)
-    return text
+    return text.lower()
 
 
 def get_conn():
