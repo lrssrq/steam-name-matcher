@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GameResult, LineSearchStatus } from "@/types/game";
 import { DEBOUNCE_MS, SEARCH_CONCURRENCY } from "@/lib/constants";
-import { searchGame } from "@/lib/api";
+import { searchGame, TurnstileError } from "@/lib/api";
 import { parseLines, computeBbcode, processWithConcurrency } from "@/lib/utils";
 import GameResultCard from "./game-result-card";
 import BbcodeOutput from "./bbcode-output";
+import TurnstileWidget from "./turnstile-widget";
 
 export default function GameMatcher() {
   const [rawText, setRawText] = useState("");
@@ -21,6 +22,10 @@ export default function GameMatcher() {
   const cacheRef = useRef<
     Map<string, { result: LineSearchStatus; selected?: GameResult }>
   >(new Map());
+
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const turnstileTokenRef = useRef(turnstileToken);
+  turnstileTokenRef.current = turnstileToken;
 
   const [stripPrices, setStripPrices] = useState(false);
 
@@ -45,10 +50,17 @@ export default function GameMatcher() {
       return;
     }
 
+    if (!turnstileToken) {
+      setResults(new Map());
+      setSelected(new Map());
+      return;
+    }
+
     const controller = new AbortController();
     abortRef.current = controller;
 
     const cache = cacheRef.current;
+    const token = turnstileTokenRef.current ?? undefined;
 
     const newResults = new Map<number, LineSearchStatus>();
     const newSelected = new Map<number, GameResult>();
@@ -83,7 +95,7 @@ export default function GameMatcher() {
         if (controller.signal.aborted) return;
         const { query, index: i } = job;
         try {
-          const games = await searchGame(query, controller.signal);
+          const games = await searchGame(query, controller.signal, token);
           if (controller.signal.aborted) return;
           if (games.length > 0) {
             newResults.set(i, { status: "found", games });
@@ -96,6 +108,10 @@ export default function GameMatcher() {
         } catch (err: unknown) {
           if (err instanceof DOMException && err.name === "AbortError") return;
           if (controller.signal.aborted) return;
+          if (err instanceof TurnstileError) {
+            setTurnstileToken(null);
+            return;
+          }
           newResults.set(i, {
             status: "error",
             message: err instanceof Error ? err.message : "Unknown error",
@@ -108,7 +124,7 @@ export default function GameMatcher() {
     ).catch(() => {});
 
     return () => controller.abort();
-  }, [lines]);
+  }, [lines, turnstileToken]);
 
   const handleSelect = useCallback((lineIndex: number, game: GameResult) => {
     setSelected((prev) => {
@@ -130,7 +146,7 @@ export default function GameMatcher() {
       });
 
       try {
-        const games = await searchGame(query);
+        const games = await searchGame(query, undefined, turnstileToken || undefined);
         setResults((prev) => {
           const next = new Map(prev);
           if (games.length > 0) {
@@ -149,6 +165,10 @@ export default function GameMatcher() {
         });
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") return;
+        if (err instanceof TurnstileError) {
+          setTurnstileToken(null);
+          return;
+        }
         setResults((prev) => {
           const next = new Map(prev);
           next.set(lineIndex, {
@@ -237,8 +257,25 @@ export default function GameMatcher() {
         </div>
       </div>
 
+      {/* Turnstile */}
+      {lines.length > 0 && !turnstileToken && (
+        <div className="bg-steam-surface/50 rounded-lg border border-steam-warning/20 p-4">
+          <div className="flex items-center gap-3">
+            <div className="flex-1">
+              <p className="text-sm text-steam-text mb-2">
+                Complete verification to search
+              </p>
+              <TurnstileWidget
+                onVerify={(token) => setTurnstileToken(token)}
+                onExpire={() => setTurnstileToken(null)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Results */}
-      {lines.length > 0 && (
+      {lines.length > 0 && turnstileToken && (
         <div className="space-y-1">
           <h2 className="text-sm font-medium text-steam-text-muted uppercase tracking-wider mb-2">
             Results
@@ -258,7 +295,7 @@ export default function GameMatcher() {
       )}
 
       {/* BBCode Output */}
-      {lines.length > 0 && <BbcodeOutput value={bbcode} />}
+      {lines.length > 0 && turnstileToken && <BbcodeOutput value={bbcode} />}
     </div>
   );
 }

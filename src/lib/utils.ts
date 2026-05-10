@@ -1,9 +1,16 @@
 import { STEAM_STORE_URL } from "./constants";
 
 export function stripPriceFromLine(line: string): string {
+  // Only strip if there's a large whitespace gap before the last token
+  // (forum copy-paste pattern), and the last token contains a digit
+  if (!/\s{3,}\S+$/.test(line)) return line.trim();
+
   const tokens = line.trim().split(/\s+/);
-  if (tokens.length >= 2 && /^\d+$/.test(tokens[tokens.length - 1])) {
-    return tokens.slice(0, -1).join(" ");
+  if (tokens.length >= 2) {
+    const last = tokens[tokens.length - 1];
+    if (last.length <= 8 && /\d/.test(last)) {
+      return tokens.slice(0, -1).join(" ");
+    }
   }
   return line.trim();
 }
