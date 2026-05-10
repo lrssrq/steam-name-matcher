@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 DATABASE = os.getenv("DATABASE", "steam_names.db")
-CHUNK_SIZE = 100
+CHUNK_SIZE = 1000
 LOG_LEVEL = os.getenv("LOG_LEVEL", "info")
 STEAM_API_KEY = os.getenv("STEAM_API_KEY", "")
 HTTP_PROXY = os.getenv("HTTP_PROXY", "http://127.0.0.1:10808")
