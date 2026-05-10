@@ -25,7 +25,7 @@ export function parseLines(text: string, stripPrices = false): string[] {
 
 export function formatBbcode(appId: number, name?: string): string {
   const link = `${STEAM_STORE_URL}/${appId}`;
-  return name ? `[url=${name}]${link}[/url]` : `[url]${link}[/url]`;
+  return name ? `[url=${link}]${name}[/url]` : `[url]${link}[/url]`;
 }
 
 export function computeBbcode(
