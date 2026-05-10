@@ -18,14 +18,13 @@ export default function GameMatcher() {
   const [selected, setSelected] = useState<Map<number, GameResult>>(new Map());
   const [globalError, setGlobalError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  // Content-based cache: query → result (survives index changes, deletions, reorderings)
   const cacheRef = useRef<
     Map<string, { result: LineSearchStatus; selected?: GameResult }>
   >(new Map());
 
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
-  const turnstileTokenRef = useRef(turnstileToken);
-  turnstileTokenRef.current = turnstileToken;
+  // Verified once per session; token auto-refreshes in background
+  const [isVerified, setIsVerified] = useState(false);
+  const turnstileTokenRef = useRef<string | null>(null);
 
   const [stripPrices, setStripPrices] = useState(false);
 
@@ -35,7 +34,10 @@ export default function GameMatcher() {
     return () => clearTimeout(timer);
   }, [rawText]);
 
-  const lines = useMemo(() => parseLines(debouncedText, stripPrices), [debouncedText, stripPrices]);
+  const lines = useMemo(
+    () => parseLines(debouncedText, stripPrices),
+    [debouncedText, stripPrices],
+  );
 
   // Search when lines change — only re-search queries not in the cache
   useEffect(() => {
@@ -50,7 +52,7 @@ export default function GameMatcher() {
       return;
     }
 
-    if (!turnstileToken) {
+    if (!isVerified) {
       setResults(new Map());
       setSelected(new Map());
       return;
@@ -100,7 +102,10 @@ export default function GameMatcher() {
           if (games.length > 0) {
             newResults.set(i, { status: "found", games });
             newSelected.set(i, games[0]);
-            cache.set(query, { result: { status: "found", games }, selected: games[0] });
+            cache.set(query, {
+              result: { status: "found", games },
+              selected: games[0],
+            });
           } else {
             newResults.set(i, { status: "not-found" });
             cache.set(query, { result: { status: "not-found" } });
@@ -109,7 +114,7 @@ export default function GameMatcher() {
           if (err instanceof DOMException && err.name === "AbortError") return;
           if (controller.signal.aborted) return;
           if (err instanceof TurnstileError) {
-            setTurnstileToken(null);
+            setIsVerified(false);
             return;
           }
           newResults.set(i, {
@@ -124,7 +129,7 @@ export default function GameMatcher() {
     ).catch(() => {});
 
     return () => controller.abort();
-  }, [lines, turnstileToken]);
+  }, [lines, isVerified]);
 
   const handleSelect = useCallback((lineIndex: number, game: GameResult) => {
     setSelected((prev) => {
@@ -146,12 +151,19 @@ export default function GameMatcher() {
       });
 
       try {
-        const games = await searchGame(query, undefined, turnstileToken || undefined);
+        const games = await searchGame(
+          query,
+          undefined,
+          turnstileTokenRef.current ?? undefined,
+        );
         setResults((prev) => {
           const next = new Map(prev);
           if (games.length > 0) {
             next.set(lineIndex, { status: "found", games });
-            cacheRef.current.set(query, { result: { status: "found", games }, selected: games[0] });
+            cacheRef.current.set(query, {
+              result: { status: "found", games },
+              selected: games[0],
+            });
             setSelected((sel) => {
               const s = new Map(sel);
               if (!s.has(lineIndex)) s.set(lineIndex, games[0]);
@@ -166,7 +178,7 @@ export default function GameMatcher() {
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         if (err instanceof TurnstileError) {
-          setTurnstileToken(null);
+          setIsVerified(false);
           return;
         }
         setResults((prev) => {
@@ -193,6 +205,11 @@ export default function GameMatcher() {
       Array.from(results.values()).some((r) => r.status === "loading"),
     [results, lines.length],
   );
+
+  const handleVerify = useCallback((token: string) => {
+    turnstileTokenRef.current = token;
+    setIsVerified(true);
+  }, []);
 
   return (
     <div className="max-w-2xl mx-auto w-full space-y-6 px-4 pb-12">
@@ -257,25 +274,18 @@ export default function GameMatcher() {
         </div>
       </div>
 
-      {/* Turnstile */}
-      {lines.length > 0 && !turnstileToken && (
+      {/* Turnstile (shown once until verified) */}
+      {lines.length > 0 && !isVerified && (
         <div className="bg-steam-surface/50 rounded-lg border border-steam-warning/20 p-4">
-          <div className="flex items-center gap-3">
-            <div className="flex-1">
-              <p className="text-sm text-steam-text mb-2">
-                Complete verification to search
-              </p>
-              <TurnstileWidget
-                onVerify={(token) => setTurnstileToken(token)}
-                onExpire={() => setTurnstileToken(null)}
-              />
-            </div>
-          </div>
+          <p className="text-sm text-steam-text mb-2">
+            Complete verification to search
+          </p>
+          <TurnstileWidget onVerify={handleVerify} />
         </div>
       )}
 
       {/* Results */}
-      {lines.length > 0 && turnstileToken && (
+      {lines.length > 0 && isVerified && (
         <div className="space-y-1">
           <h2 className="text-sm font-medium text-steam-text-muted uppercase tracking-wider mb-2">
             Results
@@ -295,7 +305,7 @@ export default function GameMatcher() {
       )}
 
       {/* BBCode Output */}
-      {lines.length > 0 && turnstileToken && <BbcodeOutput value={bbcode} />}
+      {lines.length > 0 && isVerified && <BbcodeOutput value={bbcode} />}
     </div>
   );
 }
