@@ -21,7 +21,12 @@ export default function GameMatcher() {
     Map<string, { result: LineSearchStatus; selected?: GameResult }>
   >(new Map());
 
-  const [isVerified, setIsVerified] = useState(false);
+  const [isVerified, setIsVerified] = useState(() => {
+    if (typeof window !== "undefined") {
+      return !window.location.hostname.includes("vercel.app");
+    }
+    return false;
+  });
   const [verifying, setVerifying] = useState(false);
   const [searchPending, setSearchPending] = useState(false);
   const [searchTrigger, setSearchTrigger] = useState(0);
