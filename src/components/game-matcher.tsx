@@ -23,7 +23,7 @@ export default function GameMatcher() {
 
   const [isVerified, setIsVerified] = useState(() => {
     if (typeof window !== "undefined") {
-      return !window.location.hostname.includes("vercel.app");
+      return window.location.hostname !== "steam-name-matcher.vercel.app";
     }
     return false;
   });

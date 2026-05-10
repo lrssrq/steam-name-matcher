@@ -8,7 +8,7 @@ const TURNSTILE_SECRET = process.env.TURNSTILE_SECRET_KEY || "";
 
 function isProduction(req: NextRequest) {
   const host = req.headers.get("host") || "";
-  return host.includes("vercel.app");
+  return host === "steam-name-matcher.vercel.app";
 }
 
 export async function GET(req: NextRequest) {
