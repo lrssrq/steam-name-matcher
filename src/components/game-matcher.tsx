@@ -17,13 +17,10 @@ export default function GameMatcher() {
   const [selected, setSelected] = useState<Map<number, GameResult>>(new Map());
   const [globalError, setGlobalError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const prevLinesRef = useRef<string[]>([]);
-
-  // Refs to avoid stale closure in the search effect
-  const resultsRef = useRef(results);
-  resultsRef.current = results;
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
+  // Content-based cache: query → result (survives index changes, deletions, reorderings)
+  const cacheRef = useRef<
+    Map<string, { result: LineSearchStatus; selected?: GameResult }>
+  >(new Map());
 
   const [stripPrices, setStripPrices] = useState(false);
 
@@ -35,7 +32,7 @@ export default function GameMatcher() {
 
   const lines = useMemo(() => parseLines(debouncedText, stripPrices), [debouncedText, stripPrices]);
 
-  // Search when lines change — only re-search changed/new lines
+  // Search when lines change — only re-search queries not in the cache
   useEffect(() => {
     if (abortRef.current) {
       abortRef.current.abort();
@@ -45,36 +42,32 @@ export default function GameMatcher() {
       setResults(new Map());
       setSelected(new Map());
       setGlobalError(null);
-      prevLinesRef.current = [];
       return;
     }
 
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const prevLines = prevLinesRef.current;
-    prevLinesRef.current = [...lines];
-
-    const curResults = resultsRef.current;
-    const curSelected = selectedRef.current;
+    const cache = cacheRef.current;
 
     const newResults = new Map<number, LineSearchStatus>();
     const newSelected = new Map<number, GameResult>();
     const toSearch: { query: string; index: number }[] = [];
 
     for (let i = 0; i < lines.length; i++) {
-      // Same query at same index = keep cached result
-      if (i < prevLines.length && lines[i] === prevLines[i]) {
-        const cached = curResults.get(i);
-        if (cached && cached.status !== "loading" && cached.status !== "error") {
-          newResults.set(i, cached);
-          const cachedSel = curSelected.get(i);
-          if (cachedSel) newSelected.set(i, cachedSel);
-          continue;
-        }
+      const query = lines[i];
+      const cached = cache.get(query);
+      if (
+        cached &&
+        cached.result.status !== "loading" &&
+        cached.result.status !== "error"
+      ) {
+        newResults.set(i, cached.result);
+        if (cached.selected) newSelected.set(i, cached.selected);
+      } else {
+        newResults.set(i, { status: "loading" });
+        toSearch.push({ query, index: i });
       }
-      newResults.set(i, { status: "loading" });
-      toSearch.push({ query: lines[i], index: i });
     }
 
     setResults(new Map(newResults));
@@ -95,8 +88,10 @@ export default function GameMatcher() {
           if (games.length > 0) {
             newResults.set(i, { status: "found", games });
             newSelected.set(i, games[0]);
+            cache.set(query, { result: { status: "found", games }, selected: games[0] });
           } else {
             newResults.set(i, { status: "not-found" });
+            cache.set(query, { result: { status: "not-found" } });
           }
         } catch (err: unknown) {
           if (err instanceof DOMException && err.name === "AbortError") return;
@@ -140,6 +135,7 @@ export default function GameMatcher() {
           const next = new Map(prev);
           if (games.length > 0) {
             next.set(lineIndex, { status: "found", games });
+            cacheRef.current.set(query, { result: { status: "found", games }, selected: games[0] });
             setSelected((sel) => {
               const s = new Map(sel);
               if (!s.has(lineIndex)) s.set(lineIndex, games[0]);
@@ -147,6 +143,7 @@ export default function GameMatcher() {
             });
           } else {
             next.set(lineIndex, { status: "not-found" });
+            cacheRef.current.set(query, { result: { status: "not-found" } });
           }
           return next;
         });
