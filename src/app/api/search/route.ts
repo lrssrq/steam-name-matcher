@@ -1,12 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
+import { validateSessionCookie } from "@/lib/session";
 
 const BACKEND_URL =
   process.env.BACKEND_URL ||
   "https://steam-name-matcher-production.up.railway.app";
+const TURNSTILE_SECRET = process.env.TURNSTILE_SECRET_KEY || "";
 
 export async function GET(req: NextRequest) {
   const session = req.cookies.get("sn-session");
   if (!session?.value) {
+    return NextResponse.json(
+      { error: "Verification required" },
+      { status: 403 },
+    );
+  }
+
+  const valid = await validateSessionCookie(session.value, TURNSTILE_SECRET);
+  if (!valid) {
     return NextResponse.json(
       { error: "Verification required" },
       { status: 403 },

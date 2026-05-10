@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createSessionCookie } from "@/lib/session";
 
 const TURNSTILE_SECRET = process.env.TURNSTILE_SECRET_KEY || "";
 
@@ -33,14 +34,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const session = await createSessionCookie(TURNSTILE_SECRET);
     const response = NextResponse.json({ ok: true });
-    response.cookies.set("sn-session", crypto.randomUUID(), {
-      httpOnly: true,
-      secure: true,
-      sameSite: "strict",
-      maxAge: 30,
-      path: "/",
-    });
+    response.cookies.set(session.name, session.value, session.options);
     return response;
   } catch {
     return NextResponse.json(
