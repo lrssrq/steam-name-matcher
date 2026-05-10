@@ -23,6 +23,7 @@ export default function GameMatcher() {
 
   const [isVerified, setIsVerified] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [searchPending, setSearchPending] = useState(false);
   const [searchTrigger, setSearchTrigger] = useState(0);
 
   const [stripPrices, setStripPrices] = useState(false);
@@ -98,6 +99,7 @@ export default function GameMatcher() {
           if (controller.signal.aborted) return;
           if (err instanceof TurnstileError) {
             setIsVerified(false);
+            setSearchPending(true);
             return;
           }
           newResults.set(i, {
@@ -158,6 +160,7 @@ export default function GameMatcher() {
         if (err instanceof DOMException && err.name === "AbortError") return;
         if (err instanceof TurnstileError) {
           setIsVerified(false);
+          setSearchPending(true);
           return;
         }
         setResults((prev) => {
@@ -190,6 +193,7 @@ export default function GameMatcher() {
     const ok = await verifyTurnstile(token);
     if (ok) {
       setIsVerified(true);
+      setSearchPending(false);
       setSearchTrigger((n) => n + 1);
     }
     setVerifying(false);
@@ -197,8 +201,12 @@ export default function GameMatcher() {
 
   const handleSearch = useCallback(() => {
     if (lines.length === 0) return;
-    setSearchTrigger((n) => n + 1);
-  }, [lines.length]);
+    if (!isVerified) {
+      setSearchPending(true);
+    } else {
+      setSearchTrigger((n) => n + 1);
+    }
+  }, [lines.length, isVerified]);
 
   return (
     <div className="max-w-2xl mx-auto w-full space-y-6 px-4 pb-12">
@@ -256,7 +264,7 @@ export default function GameMatcher() {
           </div>
           <button
             onClick={handleSearch}
-            disabled={lines.length === 0 || !isVerified || isSearching}
+            disabled={lines.length === 0 || isSearching}
             className="px-4 py-1.5 text-sm rounded-md transition-colors
                        bg-steam-accent/15 text-steam-accent border border-steam-accent/30
                        hover:bg-steam-accent/25 hover:border-steam-accent/50
@@ -268,8 +276,8 @@ export default function GameMatcher() {
         </div>
       </div>
 
-      {/* Turnstile — verify once, exchange token for session cookie */}
-      {lines.length > 0 && !isVerified && (
+      {/* Turnstile — only show when user clicks Search while not verified */}
+      {searchPending && !isVerified && (
         <div className="bg-steam-surface/50 rounded-lg border border-steam-warning/20 p-4">
           <p className="text-sm text-steam-text mb-2">
             {verifying
