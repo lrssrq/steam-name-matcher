@@ -110,6 +110,24 @@ def search(query, lang=None, limit=20):
                 "name": row["name"],
                 "localized": localized,
             })
+
+        # 精确/前缀匹配加权，确保词条精确命中排在前面
+        q_lower = query.strip().lower()
+        for r in results:
+            name_lower = r["name"].lower()
+            if name_lower == q_lower:
+                r["_boost"] = 100
+            elif name_lower.startswith(q_lower):
+                r["_boost"] = 50
+            elif any(ln.lower() == q_lower for ln in r["localized"].values()):
+                r["_boost"] = 90
+            else:
+                r["_boost"] = 0
+
+        results.sort(key=lambda r: r["_boost"], reverse=True)
+        for r in results:
+            del r["_boost"]
+
         return results
     except sqlite3.OperationalError:
         logger.warning("FTS5 search failed for query=%r", query, exc_info=True)
