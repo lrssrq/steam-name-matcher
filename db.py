@@ -27,6 +27,19 @@ def get_conn():
     return conn
 
 
+_FTS_VERSION = "2"
+
+def _ensure_fts():
+    """检测 FTS 格式版本，过期则自动重建"""
+    ver = get_state("fts_version")
+    if ver == _FTS_VERSION:
+        return
+    print(f"FTS version changed ({ver} -> {_FTS_VERSION}), rebuilding index...")
+    init_db()
+    rebuild_fts()
+    set_state("fts_version", _FTS_VERSION)
+
+
 def init_db():
     conn = get_conn()
     conn.executescript("""
