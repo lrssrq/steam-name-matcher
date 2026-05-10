@@ -5,14 +5,15 @@ import config
 
 logger = logging.getLogger(__name__)
 
-_FTS_SPECIAL = re.compile(r'["\'*+\-():^!]')
+_FTS_SPECIAL = re.compile(r'["*+\-():^]')
 _ALPHA_NUM = re.compile(r'(?<=[a-zA-Z])(?=\d)|(?<=\d)(?=[a-zA-Z])')
 _CAMEL = re.compile(r'(?<=[a-z])(?=[A-Z])')
+_STRIP_SYMBOLS = re.compile(r'[^a-zA-Z0-9一-鿿\s]')
 
 
 def _normalize_fts(text):
-    """统一索引和查询的文本格式：字母-数字分拆、驼峰分拆、断字符替换"""
-    text = text.replace('-', ' ').replace(':', ' ').replace('!', ' ')
+    """统一索引和查询的文本格式：去符号、字母-数字分拆、驼峰分拆"""
+    text = _STRIP_SYMBOLS.sub(' ', text)
     text = _CAMEL.sub(' ', text)
     text = _ALPHA_NUM.sub(' ', text)
     return text
