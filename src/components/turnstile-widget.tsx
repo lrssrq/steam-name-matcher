@@ -26,7 +26,6 @@ export default function TurnstileWidget({ onVerify }: Props) {
         t.render(ref.current, {
           sitekey: SITE_KEY,
           callback: (token: string) => onVerifyRef.current(token),
-          "refresh-expired": "auto",
         });
         return true;
       }
@@ -51,7 +50,6 @@ interface TurnstileInstance {
     options: {
       sitekey: string;
       callback: (token: string) => void;
-      "refresh-expired"?: "auto" | "manual";
     },
   ) => string;
 }
