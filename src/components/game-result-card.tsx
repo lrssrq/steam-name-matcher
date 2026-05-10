@@ -2,7 +2,11 @@
 
 import { useState } from "react";
 import type { GameResult, LineSearchStatus } from "@/types/game";
-import { formatBbcode } from "@/lib/utils";
+import { STEAM_STORE_URL } from "@/lib/constants";
+
+function storeUrl(appId: number) {
+  return `${STEAM_STORE_URL}/${appId}`;
+}
 
 interface Props {
   index: number;
@@ -78,12 +82,18 @@ export default function GameResultCard({
               )}
 
               {selected && (
-                <span className="text-steam-success text-xs font-medium truncate max-w-[200px]">
+                <a
+                  href={storeUrl(selected.app_id)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-steam-success text-xs font-medium truncate max-w-[200px]
+                             hover:text-steam-accent transition-colors hover:underline"
+                >
                   {selected.name}
                   <span className="text-steam-text-muted ml-1">
                     ({selected.app_id})
                   </span>
-                </span>
+                </a>
               )}
 
               {/* Expand toggle arrow */}
@@ -142,26 +152,28 @@ export default function GameResultCard({
                       <span className="w-1.5 h-1.5 rounded-full bg-steam-accent" />
                     )}
                   </span>
-                  <span className="flex-1 truncate">{game.name}</span>
-                  <span className="text-steam-text-muted text-xs font-mono">
+                  <a
+                    href={storeUrl(game.app_id)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex-1 truncate text-steam-accent hover:underline"
+                  >
+                    {game.name}
+                  </a>
+                  <a
+                    href={storeUrl(game.app_id)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-steam-text-muted text-xs font-mono hover:text-steam-accent transition-colors"
+                  >
                     {game.app_id}
-                  </span>
-                  <span className="text-steam-text-muted text-xs font-mono opacity-60 truncate max-w-[200px]">
-                    {formatBbcode(game.app_id)}
-                  </span>
+                  </a>
                 </button>
               );
             })}
           </div>
-        </div>
-      )}
-
-      {/* Selected bbcode preview (always shown when selected, not expanded) */}
-      {!expanded && selected && status.status === "found" && (
-        <div className="border-t border-white/5 px-3 py-1.5">
-          <code className="text-xs text-steam-text-muted font-mono">
-            {formatBbcode(selected.app_id)}
-          </code>
         </div>
       )}
     </div>

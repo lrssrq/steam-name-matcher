@@ -18,13 +18,15 @@ export default function GameMatcher() {
   const [globalError, setGlobalError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  const [stripPrices, setStripPrices] = useState(false);
+
   // Debounce
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedText(rawText), DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [rawText]);
 
-  const lines = useMemo(() => parseLines(debouncedText), [debouncedText]);
+  const lines = useMemo(() => parseLines(debouncedText, stripPrices), [debouncedText, stripPrices]);
 
   // Search when lines change
   useEffect(() => {
@@ -193,11 +195,26 @@ export default function GameMatcher() {
                      transition-shadow"
         />
         <div className="flex items-center justify-between mt-1.5">
-          <span className="text-xs text-steam-text-muted">
-            {lines.length > 0
-              ? `${lines.length} game${lines.length > 1 ? "s" : ""} detected`
-              : "Enter game names above"}
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-steam-text-muted">
+              {lines.length > 0
+                ? `${lines.length} game${lines.length > 1 ? "s" : ""} detected`
+                : "Enter game names above"}
+            </span>
+            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={stripPrices}
+                onChange={(e) => setStripPrices(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-steam-text-muted/40
+                           bg-steam-bg accent-steam-accent
+                           cursor-pointer"
+              />
+              <span className="text-xs text-steam-text-muted hover:text-steam-text transition-colors">
+                Strip prices
+              </span>
+            </label>
+          </div>
           {isSearching && (
             <span className="text-xs text-steam-accent flex items-center gap-1.5">
               <span className="inline-block w-2.5 h-2.5 rounded-full border border-steam-accent/30 border-t-steam-accent animate-spin" />

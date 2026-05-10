@@ -1,10 +1,22 @@
 import { STEAM_STORE_URL } from "./constants";
 
-export function parseLines(text: string): string[] {
+export function stripPriceFromLine(line: string): string {
+  const tokens = line.trim().split(/\s+/);
+  if (tokens.length >= 2 && /^\d+$/.test(tokens[tokens.length - 1])) {
+    return tokens.slice(0, -1).join(" ");
+  }
+  return line.trim();
+}
+
+export function parseLines(text: string, stripPrices = false): string[] {
   return text
     .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return null;
+      return stripPrices ? stripPriceFromLine(trimmed) : trimmed;
+    })
+    .filter((line): line is string => line !== null && line.length > 0);
 }
 
 export function formatBbcode(appId: number): string {
