@@ -134,20 +134,19 @@ def search(query, lang=None, limit=20):
             else:
                 r["_boost"] = 0
 
-        # 多词查询过滤：要求大部分词在结果中出现
-        q_words = cleaned.lower().split()
-        if len(q_words) >= 4:
-            threshold = min(len(q_words), max(3, len(q_words) * 2 // 3))
+        # 过滤无关噪声：多词查询要求至少 2 个词作为完整子串命中
+        orig_words = query.strip().lower().split()
+        if len(orig_words) >= 2:
             results = [
                 r for r in results
-                if _word_match_count(q_words, r["name"], r["localized"]) >= threshold
+                if _orig_word_hits(orig_words, r["name"], r["localized"]) >= 2
             ]
 
         results.sort(key=lambda r: r["_boost"], reverse=True)
         for r in results:
             del r["_boost"]
 
-        return results
+        return results[:limit]
     except sqlite3.OperationalError:
         logger.warning("FTS5 search failed for query=%r", query, exc_info=True)
         return []
@@ -263,9 +262,10 @@ def set_state(key, value):
     conn.close()
 
 
-def _word_match_count(query_words, name, localized):
+def _orig_word_hits(orig_words, name, localized):
+    """原始查询词作为完整子串在结果中的命中数"""
     text = (name + " " + " ".join(localized.values())).lower()
-    return sum(1 for w in query_words if w in text)
+    return sum(1 for w in orig_words if w.lower() in text)
 
 
 def _clean_query(q):
