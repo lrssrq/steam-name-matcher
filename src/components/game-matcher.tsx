@@ -17,6 +17,13 @@ export default function GameMatcher() {
   const [selected, setSelected] = useState<Map<number, GameResult>>(new Map());
   const [globalError, setGlobalError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const prevLinesRef = useRef<string[]>([]);
+
+  // Refs to avoid stale closure in the search effect
+  const resultsRef = useRef(results);
+  resultsRef.current = results;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
 
   const [stripPrices, setStripPrices] = useState(false);
 
@@ -28,9 +35,8 @@ export default function GameMatcher() {
 
   const lines = useMemo(() => parseLines(debouncedText, stripPrices), [debouncedText, stripPrices]);
 
-  // Search when lines change
+  // Search when lines change — only re-search changed/new lines
   useEffect(() => {
-    // Cancel previous batch
     if (abortRef.current) {
       abortRef.current.abort();
     }
@@ -39,62 +45,72 @@ export default function GameMatcher() {
       setResults(new Map());
       setSelected(new Map());
       setGlobalError(null);
+      prevLinesRef.current = [];
       return;
     }
 
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const prevLines = prevLinesRef.current;
+    prevLinesRef.current = [...lines];
+
+    const curResults = resultsRef.current;
+    const curSelected = selectedRef.current;
+
     const newResults = new Map<number, LineSearchStatus>();
     const newSelected = new Map<number, GameResult>();
+    const toSearch: { query: string; index: number }[] = [];
 
-    // Initialize all as loading
-    lines.forEach((_, i) => {
+    for (let i = 0; i < lines.length; i++) {
+      // Same query at same index = keep cached result
+      if (i < prevLines.length && lines[i] === prevLines[i]) {
+        const cached = curResults.get(i);
+        if (cached && cached.status !== "loading" && cached.status !== "error") {
+          newResults.set(i, cached);
+          const cachedSel = curSelected.get(i);
+          if (cachedSel) newSelected.set(i, cachedSel);
+          continue;
+        }
+      }
       newResults.set(i, { status: "loading" });
-    });
+      toSearch.push({ query: lines[i], index: i });
+    }
+
     setResults(new Map(newResults));
-    setSelected(new Map());
+    setSelected(new Map(newSelected));
     setGlobalError(null);
 
-    let totalErrors = 0;
+    if (toSearch.length === 0) return;
 
     processWithConcurrency(
-      lines,
+      toSearch,
       SEARCH_CONCURRENCY,
-      async (query, i) => {
+      async (job) => {
         if (controller.signal.aborted) return;
-
+        const { query, index: i } = job;
         try {
           const games = await searchGame(query, controller.signal);
-
           if (controller.signal.aborted) return;
-
           if (games.length > 0) {
             newResults.set(i, { status: "found", games });
-            newSelected.set(i, games[0]); // auto-select first
+            newSelected.set(i, games[0]);
           } else {
             newResults.set(i, { status: "not-found" });
           }
         } catch (err: unknown) {
           if (err instanceof DOMException && err.name === "AbortError") return;
-
           if (controller.signal.aborted) return;
-
-          totalErrors++;
           newResults.set(i, {
             status: "error",
             message: err instanceof Error ? err.message : "Unknown error",
           });
         }
-
-        // Progressive update
         setResults(new Map(newResults));
         setSelected(new Map(newSelected));
       },
       controller.signal,
-    ).catch(() => {
-      // Silently ignore abort rejections
-    });
+    ).catch(() => {});
 
     return () => controller.abort();
   }, [lines]);
