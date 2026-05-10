@@ -125,14 +125,22 @@ export default function GameResultCard({
             {status.games.map((game) => {
               const isSelected = selected?.app_id === game.app_id;
               return (
-                <button
+                <div
                   key={game.app_id}
                   onClick={() => {
                     onSelect(game);
                     setExpanded(false);
                   }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      onSelect(game);
+                      setExpanded(false);
+                    }
+                  }}
                   className={`w-full flex items-center gap-3 px-2 py-1.5 rounded
-                              text-left text-sm transition-colors
+                              text-left text-sm transition-colors cursor-pointer
                               ${
                                 isSelected
                                   ? "bg-steam-accent/15 text-steam-accent"
@@ -161,16 +169,10 @@ export default function GameResultCard({
                   >
                     {game.name}
                   </a>
-                  <a
-                    href={storeUrl(game.app_id)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="text-steam-text-muted text-xs font-mono hover:text-steam-accent transition-colors"
-                  >
+                  <span className="text-steam-text-muted text-xs font-mono shrink-0">
                     {game.app_id}
-                  </a>
-                </button>
+                  </span>
+                </div>
               );
             })}
           </div>

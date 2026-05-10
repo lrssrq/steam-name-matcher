@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GameResult, LineSearchStatus } from "@/types/game";
-import { DEBOUNCE_MS, SEARCH_CONCURRENCY } from "@/lib/constants";
+import { SEARCH_CONCURRENCY } from "@/lib/constants";
 import { searchGame, verifyTurnstile, TurnstileError } from "@/lib/api";
 import { parseLines, computeBbcode, processWithConcurrency } from "@/lib/utils";
 import GameResultCard from "./game-result-card";
@@ -11,7 +11,6 @@ import TurnstileWidget from "./turnstile-widget";
 
 export default function GameMatcher() {
   const [rawText, setRawText] = useState("");
-  const [debouncedText, setDebouncedText] = useState("");
   const [results, setResults] = useState<Map<number, LineSearchStatus>>(
     new Map(),
   );
@@ -24,38 +23,24 @@ export default function GameMatcher() {
 
   const [isVerified, setIsVerified] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [searchTrigger, setSearchTrigger] = useState(0);
 
   const [stripPrices, setStripPrices] = useState(false);
 
-  // Debounce
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedText(rawText), DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [rawText]);
-
   const lines = useMemo(
-    () => parseLines(debouncedText, stripPrices),
-    [debouncedText, stripPrices],
+    () => parseLines(rawText, stripPrices),
+    [rawText, stripPrices],
   );
 
-  // Search when lines change — only re-search queries not in the cache
+  // Search on manual trigger
   useEffect(() => {
+    if (searchTrigger === 0) return;
+
     if (abortRef.current) {
       abortRef.current.abort();
     }
 
-    if (lines.length === 0) {
-      setResults(new Map());
-      setSelected(new Map());
-      setGlobalError(null);
-      return;
-    }
-
-    if (!isVerified) {
-      setResults(new Map());
-      setSelected(new Map());
-      return;
-    }
+    if (lines.length === 0 || !isVerified) return;
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -127,7 +112,7 @@ export default function GameMatcher() {
     ).catch(() => {});
 
     return () => controller.abort();
-  }, [lines, isVerified]);
+  }, [searchTrigger]);
 
   const handleSelect = useCallback((lineIndex: number, game: GameResult) => {
     setSelected((prev) => {
@@ -200,7 +185,6 @@ export default function GameMatcher() {
     [results, lines.length],
   );
 
-  // Exchange Turnstile token for session cookie, then unlock search
   const handleVerify = useCallback(async (token: string) => {
     setVerifying(true);
     const ok = await verifyTurnstile(token);
@@ -209,6 +193,11 @@ export default function GameMatcher() {
     }
     setVerifying(false);
   }, []);
+
+  const handleSearch = useCallback(() => {
+    if (lines.length === 0) return;
+    setSearchTrigger((n) => n + 1);
+  }, [lines.length]);
 
   return (
     <div className="max-w-2xl mx-auto w-full space-y-6 px-4 pb-12">
@@ -264,12 +253,17 @@ export default function GameMatcher() {
               </span>
             </label>
           </div>
-          {isSearching && (
-            <span className="text-xs text-steam-accent flex items-center gap-1.5">
-              <span className="inline-block w-2.5 h-2.5 rounded-full border border-steam-accent/30 border-t-steam-accent animate-spin" />
-              Searching...
-            </span>
-          )}
+          <button
+            onClick={handleSearch}
+            disabled={lines.length === 0 || !isVerified || isSearching}
+            className="px-4 py-1.5 text-sm rounded-md transition-colors
+                       bg-steam-accent/15 text-steam-accent border border-steam-accent/30
+                       hover:bg-steam-accent/25 hover:border-steam-accent/50
+                       disabled:opacity-30 disabled:cursor-not-allowed
+                       active:scale-[0.97]"
+          >
+            {isSearching ? "Searching..." : "Search"}
+          </button>
         </div>
       </div>
 
@@ -279,14 +273,14 @@ export default function GameMatcher() {
           <p className="text-sm text-steam-text mb-2">
             {verifying
               ? "Verifying..."
-              : "Complete verification to search"}
+              : "Complete verification to enable search"}
           </p>
           <TurnstileWidget onVerify={handleVerify} />
         </div>
       )}
 
       {/* Results */}
-      {lines.length > 0 && isVerified && (
+      {results.size > 0 && (
         <div className="space-y-1">
           <h2 className="text-sm font-medium text-steam-text-muted uppercase tracking-wider mb-2">
             Results
@@ -306,7 +300,7 @@ export default function GameMatcher() {
       )}
 
       {/* BBCode Output */}
-      {lines.length > 0 && isVerified && <BbcodeOutput value={bbcode} />}
+      {results.size > 0 && <BbcodeOutput value={bbcode} />}
     </div>
   );
 }
