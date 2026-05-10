@@ -71,6 +71,11 @@ def get_app_list():
         params = {
             "max_results": 50000,
             "last_appid": last_appid,
+            "include_games": "true",
+            "include_dlc": "true",
+            "include_software": "true",
+            "include_videos": "true",
+            "include_hardware": "true",
         }
         if config.STEAM_API_KEY:
             params["key"] = config.STEAM_API_KEY
