@@ -52,6 +52,7 @@ pm2 startup
 ```
 DATABASE=/data/steam_names.db
 USE_PROXY=false
+STEAM_API_KEY=your_steam_api_key
 ```
 
 启动时自动检测数据库，空库则自动跑全量初始化（首次部署耗时较长，后续秒启动）。数据在 Volume 里持久化，后续部署不会丢失。
