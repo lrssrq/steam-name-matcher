@@ -565,9 +565,12 @@ def _is_relevant(query_compact: str, query_tokens: list[str], text: str) -> bool
     hits = sum(
         1 for token in query_tokens if token in tokens or token in compact
     )
-    if len(query_tokens) <= 1:
-        return hits >= 1
-    return hits >= min(2, len(query_tokens))
+    # Every whitespace/punctuation-separated token of a multi-word query must
+    # occur.  Requiring only two tokens used to let phrases like
+    # "No Such Game" match any title containing "Such" and "Game"; a genuinely
+    # stripped title/base is already handled by the exact pass before this
+    # fuzzy relevance check.
+    return bool(query_tokens) and hits == len(query_tokens)
 
 
 def _score_text(query_compact: str, query_tokens: list[str], text: str) -> float | None:

@@ -9,6 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
+DEPLOY = ROOT / "deploy"
+if str(DEPLOY) not in sys.path:
+    sys.path.insert(0, str(DEPLOY))
 
 import app as app_module  # noqa: E402
 import config  # noqa: E402
@@ -37,6 +40,7 @@ SAMPLE_APPS = [
     (201, "Half-Life 2", {"english": "Half-Life 2"}),
     (300, "A Short Hike", {"english": "A Short Hike"}),
     (301, "AB", {"english": "AB"}),
+    (9100, "Such A Game", {"english": "Such A Game"}),
     (500, "HELLDIVERS 2", {"english": "HELLDIVERS 2", "schinese": "绝地潜兵2"}),
 ]
 

@@ -61,8 +61,7 @@ def test_price_mode_is_closed_by_default_and_original_text_is_preserved(catalog,
 
     assert result["query_used"] == "Portal 2 15r"
     assert result["price"] is None
-    assert result["match_type"] != "exact"
-    assert result["match_type"] == "fuzzy"
+    assert result["match_type"] == "none"
     assert result["review_required"] is True
 
 
@@ -71,8 +70,7 @@ def test_closed_strip_mode_does_not_silently_strip_a_plain_numeric_suffix(catalo
 
     assert result["query_used"] == "Portal 2 15"
     assert result["price"] is None
-    assert result["match_type"] == "fuzzy"
-    assert result["match_type"] != "exact"
+    assert result["match_type"] == "none"
 
 
 @pytest.mark.parametrize(
