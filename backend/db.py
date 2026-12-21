@@ -1,310 +1,870 @@
-import sqlite3
-import re
+"""SQLite storage, compatibility migrations, and ranked catalog lookups.
+
+The database is shared by one writer (the worker) and one or more read-only API
+processes.  This module intentionally does not swallow SQLite failures: a
+catalog lookup error must never be presented as "no match", because callers may
+otherwise strip digits from a real title and select the wrong game.
+"""
+from __future__ import annotations
+
 import logging
+import re
+import sqlite3
+import unicodedata
+from collections import defaultdict
+from pathlib import Path
+from typing import Iterable, Mapping
+
 import config
 
 logger = logging.getLogger(__name__)
 
+SCHEMA_VERSION = "2"
+# Keep the old value until the indexed representation itself changes.  A
+# unified release that only adds an app_id index must not force a full FTS
+# rebuild on an existing database.
+FTS_VERSION = "2"
+
 _FTS_SPECIAL = re.compile(r'["*+\-():^]')
-_ALPHA_NUM = re.compile(r'(?<=[a-zA-Z])(?=\d)|(?<=\d)(?=[a-zA-Z])')
-_CAMEL = re.compile(r'(?<=[a-z])(?=[A-Z])')
-_STRIP_SYMBOLS = re.compile(r'[^a-zA-Z0-9一-鿿\s]')
+_ALPHA_NUM = re.compile(r"(?<=[a-zA-Z])(?=\d)|(?<=\d)(?=[a-zA-Z])")
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
+_STRIP_SYMBOLS = re.compile(r"[^a-zA-Z0-9一-鿿\s]")
+_WHITESPACE = re.compile(r"\s+")
 
 
-def _normalize_fts(text):
-    """统一索引和查询的文本格式：去符号、字母-数字分拆、驼峰分拆"""
-    text = _STRIP_SYMBOLS.sub(' ', text)
-    text = _CAMEL.sub(' ', text)
-    text = _ALPHA_NUM.sub(' ', text)
+class DatabaseUnavailable(RuntimeError):
+    """The catalog database is missing, locked, or otherwise unreadable."""
+
+
+def _normalize_fts(text: str) -> str:
+    """Normalize text for the existing trigram FTS index.
+
+    This is deliberately unchanged from the legacy backend so an upgraded
+    database with a matching FTS version can keep its existing index.
+    """
+    text = _STRIP_SYMBOLS.sub(" ", text or "")
+    text = _CAMEL.sub(" ", text)
+    text = _ALPHA_NUM.sub(" ", text)
     return text
 
 
-def get_conn():
-    conn = sqlite3.connect(config.DATABASE)
+def comparison_key(text: str | None) -> str:
+    """Compact, case-insensitive key used for full-name exact comparisons."""
+    normalized = unicodedata.normalize("NFKC", text or "").casefold()
+    return "".join(ch for ch in normalized if ch.isalnum())
+
+
+def spaced_key(text: str | None) -> str:
+    """Case-folded, punctuation-separated key used for fuzzy scoring."""
+    normalized = unicodedata.normalize("NFKC", text or "").casefold()
+    spaced = "".join(ch if ch.isalnum() else " " for ch in normalized)
+    return _WHITESPACE.sub(" ", spaced).strip()
+
+
+def get_conn(readonly: bool = False, timeout: float = 10.0) -> sqlite3.Connection:
+    if readonly:
+        uri = Path(config.DATABASE).resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=timeout)
+    else:
+        conn = sqlite3.connect(config.DATABASE, timeout=timeout)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
+    if readonly:
+        conn.execute("PRAGMA query_only=ON")
     return conn
 
 
-_FTS_VERSION = "2"
-
-def _ensure_fts():
-    """检测 FTS 格式版本，过期则自动重建"""
-    ver = get_state("fts_version")
-    if ver == _FTS_VERSION:
-        return
-    print(f"FTS version changed ({ver} -> {_FTS_VERSION}), rebuilding index...")
-    init_db()
-    rebuild_fts()
-    set_state("fts_version", _FTS_VERSION)
-
-
-def init_db():
-    conn = get_conn()
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS apps (
-            app_id      INTEGER PRIMARY KEY,
-            name        TEXT,
-            change_number INTEGER DEFAULT 0,
-            updated_at  TEXT DEFAULT (datetime('now'))
-        );
-
-        CREATE TABLE IF NOT EXISTS app_localized_names (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            app_id      INTEGER NOT NULL,
-            lang        TEXT,
-            name        TEXT,
-            FOREIGN KEY (app_id) REFERENCES apps(app_id)
-        );
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS apps_fts USING fts5(
-            name,
-            localized_names,
-            tokenize='trigram'
-        );
-
-        CREATE TABLE IF NOT EXISTS state (
-            key   TEXT PRIMARY KEY,
-            value TEXT
-        );
-    """)
-    conn.commit()
-    conn.close()
-
-
-def insert_app(app_id, name, names_dict, change_number=0):
-    conn = get_conn()
-    conn.execute("""
-        INSERT INTO apps (app_id, name, change_number, updated_at)
-        VALUES (?, ?, ?, datetime('now'))
-        ON CONFLICT(app_id) DO UPDATE SET
-            name = excluded.name,
-            change_number = excluded.change_number,
-            updated_at = datetime('now')
-    """, (app_id, name, change_number))
-
-    conn.execute("DELETE FROM app_localized_names WHERE app_id = ?", (app_id,))
-
-    localized_texts = []
-    for lang, loc_name in (names_dict or {}).items():
-        if loc_name:
-            conn.execute(
-                "INSERT INTO app_localized_names (app_id, lang, name) VALUES (?, ?, ?)",
-                (app_id, lang, loc_name)
-            )
-            localized_texts.append(loc_name)
-
-    localized_concat = " ".join(localized_texts)
-
-    conn.execute("DELETE FROM apps_fts WHERE rowid = ?", (app_id,))
+def _set_state_in_conn(conn: sqlite3.Connection, key: str, value: object) -> None:
     conn.execute(
-        "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)",
-        (app_id, _normalize_fts(name), _normalize_fts(localized_concat))
+        """
+        INSERT INTO state (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (key, str(value)),
     )
 
-    conn.commit()
-    conn.close()
+
+def _state_in_conn(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
 
 
-def search(query, lang=None, limit=20):
-    if not query or not query.strip():
-        return []
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
-    cleaned = _clean_query(_normalize_fts(query))
-    if not cleaned:
-        return []
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    if column not in _table_columns(conn, table):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def _backfill_exact_keys(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        "SELECT app_id, name FROM apps WHERE name IS NOT NULL AND name_key IS NULL"
+    ).fetchall()
+    if rows:
+        conn.executemany(
+            "UPDATE apps SET name_key = ? WHERE app_id = ?",
+            [
+                (comparison_key(row["name"]) or None, row["app_id"])
+                for row in rows
+            ],
+        )
+    localized = conn.execute(
+        "SELECT id, name FROM app_localized_names WHERE name IS NOT NULL AND name_key IS NULL"
+    ).fetchall()
+    if localized:
+        conn.executemany(
+            "UPDATE app_localized_names SET name_key = ? WHERE id = ?",
+            [
+                (comparison_key(row["name"]) or None, row["id"])
+                for row in localized
+            ],
+        )
+
+
+def init_db() -> None:
+    """Create tables and apply idempotent, in-place compatibility migrations.
+
+    Existing tables and sync state are preserved.  This function is only called
+    by the dedicated worker or explicit maintenance CLI, never by the API.
+    """
     conn = get_conn()
     try:
-        if len(cleaned) < 3:
-            rows = _search_like(conn, cleaned, lang, limit)
-        else:
-            rows = _search_fts(conn, cleaned, lang, max(limit, 200))
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS apps (
+                app_id      INTEGER PRIMARY KEY,
+                name        TEXT,
+                change_number INTEGER DEFAULT 0,
+                updated_at  TEXT DEFAULT (datetime('now'))
+            );
 
-        results = []
-        for row in rows:
-            names_rows = conn.execute(
-                "SELECT lang, name FROM app_localized_names WHERE app_id = ?",
-                (row["app_id"],)
-            ).fetchall()
-            localized = {r["lang"]: r["name"] for r in names_rows}
-            results.append({
-                "app_id": row["app_id"],
-                "name": row["name"],
-                "localized": localized,
-            })
+            CREATE TABLE IF NOT EXISTS app_localized_names (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                app_id      INTEGER NOT NULL,
+                lang        TEXT,
+                name        TEXT,
+                FOREIGN KEY (app_id) REFERENCES apps(app_id)
+            );
 
-        # 精确/前缀匹配加权，确保词条精确命中排在前面
-        q_lower = query.strip().lower()
-        for r in results:
-            name_lower = r["name"].lower()
-            if name_lower == q_lower:
-                r["_boost"] = 100
-            elif name_lower.startswith(q_lower):
-                r["_boost"] = 50
-            elif any(ln.lower() == q_lower for ln in r["localized"].values()):
-                r["_boost"] = 90
-            else:
-                r["_boost"] = 0
+            CREATE VIRTUAL TABLE IF NOT EXISTS apps_fts USING fts5(
+                name,
+                localized_names,
+                tokenize='trigram'
+            );
 
-        # 过滤无关噪声
-        orig_words = query.strip().lower().split()
-        if len(orig_words) >= 2:
-            results = [
-                r for r in results
-                if _orig_word_hits(orig_words, r["name"], r["localized"]) >= 2
-            ]
-        elif len(orig_words) == 1:
-            norm_parts = cleaned.lower().split()
-            if len(norm_parts) >= 3:
-                q_compact = orig_words[0]  # "NBA2K26" — 无空格原文
-                results = [
-                    r for r in results
-                    if _norm_part_hits(norm_parts, r["name"], r["localized"]) >= 2
-                    and _compact_substring(q_compact, r["name"], r["localized"])
-                ]
-
-        results.sort(key=lambda r: r["_boost"], reverse=True)
-        for r in results:
-            del r["_boost"]
-
-        return results[:limit]
-    except sqlite3.OperationalError:
-        logger.warning("FTS5 search failed for query=%r", query, exc_info=True)
-        return []
+            CREATE TABLE IF NOT EXISTS state (
+                key   TEXT PRIMARY KEY,
+                value TEXT
+            );
+            """
+        )
+        _ensure_column(conn, "apps", "name_key", "TEXT")
+        _ensure_column(conn, "app_localized_names", "name_key", "TEXT")
+        _backfill_exact_keys(conn)
+        # The localized-name join is now served by app_id rather than one
+        # query per candidate.  IF NOT EXISTS makes this migration repeatable.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_localized_names_app_id "
+            "ON app_localized_names(app_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_apps_name_key ON apps(name_key)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_localized_names_name_key "
+            "ON app_localized_names(name_key)"
+        )
+        _set_state_in_conn(conn, "schema_version", SCHEMA_VERSION)
+        conn.commit()
     finally:
         conn.close()
 
 
-def _search_fts(conn, query, lang, limit):
-    if lang:
-        return conn.execute("""
-            SELECT a.app_id, a.name, a.updated_at
-            FROM apps_fts fts
-            JOIN apps a ON a.app_id = fts.rowid
-            JOIN app_localized_names an ON a.app_id = an.app_id AND an.lang = ?
-            WHERE apps_fts MATCH ?
-            ORDER BY rank
-            LIMIT ?
-        """, (lang, query, limit)).fetchall()
-    else:
-        return conn.execute("""
-            SELECT a.app_id, a.name, a.updated_at
-            FROM apps_fts fts
-            JOIN apps a ON a.app_id = fts.rowid
-            WHERE apps_fts MATCH ?
-            ORDER BY rank
-            LIMIT ?
-        """, (query, limit)).fetchall()
-
-
-def _search_like(conn, query, lang, limit):
-    pattern = f"%{query}%"
-    if lang:
-        return conn.execute("""
-            SELECT DISTINCT a.app_id, a.name, a.updated_at
-            FROM apps a
-            JOIN app_localized_names an ON a.app_id = an.app_id AND an.lang = ?
-            LEFT JOIN app_localized_names an2 ON a.app_id = an2.app_id
-            WHERE a.name LIKE ? OR an2.name LIKE ?
-            ORDER BY a.app_id
-            LIMIT ?
-        """, (lang, pattern, pattern, limit)).fetchall()
-    else:
-        return conn.execute("""
-            SELECT DISTINCT a.app_id, a.name, a.updated_at
-            FROM apps a
-            LEFT JOIN app_localized_names an ON a.app_id = an.app_id
-            WHERE a.name LIKE ? OR an.name LIKE ?
-            ORDER BY a.app_id
-            LIMIT ?
-        """, (pattern, pattern, limit)).fetchall()
-
-
-def get_app_by_id(app_id):
-    conn = get_conn()
-    row = conn.execute(
-        "SELECT app_id, name, change_number, updated_at FROM apps WHERE app_id = ?",
-        (app_id,)
-    ).fetchone()
-    if not row:
-        conn.close()
-        return None
-
-    names_rows = conn.execute(
-        "SELECT lang, name FROM app_localized_names WHERE app_id = ?",
-        (app_id,)
+def _localized_rows(conn: sqlite3.Connection, app_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT lang, name FROM app_localized_names WHERE app_id = ? ORDER BY id",
+        (app_id,),
     ).fetchall()
-    conn.close()
 
+
+def _replace_app_in_conn(
+    conn: sqlite3.Connection,
+    app_id: int,
+    name: str | None,
+    names_dict: Mapping[str, str] | None,
+    change_number: int | None = None,
+    *,
+    only_if_changed: bool = False,
+) -> bool:
+    name = name or ""
+    clean_names = {
+        str(lang): str(loc_name)
+        for lang, loc_name in (names_dict or {}).items()
+        if loc_name
+    }
+    existing = conn.execute(
+        "SELECT name, change_number FROM apps WHERE app_id = ?", (app_id,)
+    ).fetchone()
+    existing_names = {
+        row["lang"]: row["name"] for row in _localized_rows(conn, app_id)
+    }
+    if only_if_changed and existing and (existing["name"] or "") == name and existing_names == clean_names:
+        return False
+
+    if existing is None:
+        conn.execute(
+            """
+            INSERT INTO apps (app_id, name, name_key, change_number, updated_at)
+            VALUES (?, ?, ?, ?, datetime('now'))
+            """,
+            (app_id, name, comparison_key(name) or None, change_number or 0),
+        )
+    else:
+        if change_number is None:
+            conn.execute(
+                """
+                UPDATE apps
+                SET name = ?, name_key = ?, updated_at = datetime('now')
+                WHERE app_id = ?
+                """,
+                (name, comparison_key(name) or None, app_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE apps
+                SET name = ?, name_key = ?, change_number = ?,
+                    updated_at = datetime('now')
+                WHERE app_id = ?
+                """,
+                (name, comparison_key(name) or None, change_number, app_id),
+            )
+
+    conn.execute("DELETE FROM app_localized_names WHERE app_id = ?", (app_id,))
+    localized_texts: list[str] = []
+    for lang, loc_name in clean_names.items():
+        conn.execute(
+            """
+            INSERT INTO app_localized_names (app_id, lang, name, name_key)
+            VALUES (?, ?, ?, ?)
+            """,
+            (app_id, lang, loc_name, comparison_key(loc_name) or None),
+        )
+        localized_texts.append(loc_name)
+
+    conn.execute("DELETE FROM apps_fts WHERE rowid = ?", (app_id,))
+    conn.execute(
+        "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)",
+        (app_id, _normalize_fts(name), _normalize_fts(" ".join(localized_texts))),
+    )
+    return True
+
+
+def insert_app(
+    app_id: int,
+    name: str | None,
+    names_dict: Mapping[str, str] | None,
+    change_number: int | None = 0,
+    *,
+    only_if_changed: bool = False,
+) -> bool:
+    """Insert or replace one app and its FTS row, committing immediately."""
+    conn = get_conn()
+    try:
+        changed = _replace_app_in_conn(
+            conn,
+            int(app_id),
+            name,
+            names_dict,
+            change_number,
+            only_if_changed=only_if_changed,
+        )
+        conn.commit()
+        return changed
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def upsert_apps(
+    apps: Iterable[tuple[int, str, Mapping[str, str] | None]],
+    change_number: int | None = None,
+    *,
+    only_if_changed: bool = False,
+) -> int:
+    """Write a whole fetched chunk in one transaction.
+
+    Returns the number of rows actually inserted/replaced.  Re-running a failed
+    chunk is safe: every app is upserted by app_id and its derived rows are
+    replaced, never duplicated.
+    """
+    conn = get_conn()
+    written = 0
+    try:
+        conn.execute("BEGIN")
+        for app_id, name, names in apps:
+            if _replace_app_in_conn(
+                conn,
+                int(app_id),
+                name,
+                names,
+                change_number,
+                only_if_changed=only_if_changed,
+            ):
+                written += 1
+        conn.commit()
+        return written
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _fetch_localized(
+    conn: sqlite3.Connection, app_ids: list[int], chunk_size: int = 400
+) -> dict[int, dict[str, str]]:
+    """Fetch localized names for all candidates in batched IN queries."""
+    result: dict[int, dict[str, str]] = defaultdict(dict)
+    for start in range(0, len(app_ids), chunk_size):
+        chunk = app_ids[start : start + chunk_size]
+        if not chunk:
+            continue
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT app_id, lang, name
+            FROM app_localized_names
+            WHERE app_id IN ({placeholders})
+            ORDER BY app_id, id
+            """,
+            chunk,
+        ).fetchall()
+        for row in rows:
+            if row["lang"] is not None and row["name"]:
+                result[row["app_id"]].setdefault(row["lang"], row["name"])
+    return dict(result)
+
+
+def _fetch_name_rows(conn: sqlite3.Connection, app_ids: list[int]) -> dict[int, sqlite3.Row]:
+    if not app_ids:
+        return {}
+    placeholders = ",".join("?" for _ in app_ids)
     return {
-        "app_id": row["app_id"],
-        "name": row["name"],
-        "change_number": row["change_number"],
-        "updated_at": row["updated_at"],
-        "localized": {r["lang"]: r["name"] for r in names_rows},
+        row["app_id"]: row
+        for row in conn.execute(
+            f"SELECT app_id, name FROM apps WHERE app_id IN ({placeholders})",
+            app_ids,
+        ).fetchall()
     }
 
 
-def rebuild_fts():
-    conn = get_conn()
-    conn.execute("DELETE FROM apps_fts")
-    rows = conn.execute("SELECT app_id, name FROM apps").fetchall()
-    count = 0
+def _make_candidate(
+    app_id: int,
+    name: str | None,
+    localized: Mapping[str, str],
+    *,
+    score: float,
+    match: str,
+    basis: str,
+    matched_language: str | None,
+) -> dict:
+    return {
+        "app_id": app_id,
+        "name": name or "",
+        "localized": dict(localized),
+        "score": round(float(score), 2),
+        "match": match,
+        "match_basis": basis,
+        "matched_language": matched_language,
+    }
+
+
+def _find_exact_matches_in_conn(
+    conn: sqlite3.Connection, query: str, lang: str | None = None
+) -> list[dict]:
+    key = comparison_key(query)
+    if not key:
+        return []
+    rows = conn.execute(
+        """
+        SELECT a.app_id, a.name, 'name' AS source, NULL AS lang
+        FROM apps a
+        WHERE a.name_key = ?
+        UNION ALL
+        SELECT a.app_id, a.name, 'localized' AS source, l.lang
+        FROM app_localized_names l
+        JOIN apps a ON a.app_id = l.app_id
+        WHERE l.name_key = ?
+        ORDER BY app_id
+        """,
+        (key, key),
+    ).fetchall()
+    by_app: dict[int, list[sqlite3.Row]] = defaultdict(list)
     for row in rows:
-        names_rows = conn.execute(
-            "SELECT name FROM app_localized_names WHERE app_id = ?", (row["app_id"],)
-        ).fetchall()
-        localized = " ".join(r["name"] for r in names_rows if r["name"])
-        conn.execute(
-            "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)",
-            (row["app_id"], _normalize_fts(row["name"]), _normalize_fts(localized))
+        by_app[row["app_id"]].append(row)
+    if lang is not None:
+        localized_langs = _fetch_localized(conn, sorted(by_app))
+        by_app = {
+            app_id: matches
+            for app_id, matches in by_app.items()
+            if lang in localized_langs.get(app_id, {})
+        }
+    if not by_app:
+        return []
+    ids = sorted(by_app)
+    names = _fetch_name_rows(conn, ids)
+    localized_by_id = _fetch_localized(conn, ids)
+    candidates: list[dict] = []
+    for app_id in ids:
+        name = names.get(app_id)["name"] if app_id in names else ""
+        localized = localized_by_id.get(app_id, {})
+        matches = by_app[app_id]
+        if any(row["source"] == "name" for row in matches):
+            basis = "exact_name"
+            matched_language = None
+        else:
+            exact_langs = [
+                row["lang"]
+                for row in matches
+                if row["source"] == "localized" and row["lang"] is not None
+            ]
+            # UNION ALL can repeat a localized match only if data was somehow
+            # duplicated; dict insertion order plus sorted app_ids keeps this
+            # deterministic.
+            basis = "exact_localized"
+            matched_language = sorted(exact_langs)[0] if exact_langs else None
+        candidates.append(
+            _make_candidate(
+                app_id,
+                name,
+                localized,
+                score=100,
+                match="exact",
+                basis=basis,
+                matched_language=matched_language,
+            )
         )
-        count += 1
-    conn.commit()
-    conn.close()
-    logger.info("FTS rebuilt for %d apps", count)
-    print(f"FTS rebuilt for {count} apps")
+    return candidates
 
 
-def get_state(key):
+def find_exact_matches(
+    query: str, lang: str | None = None, conn: sqlite3.Connection | None = None
+) -> list[dict]:
+    """Return *all* apps whose original or localized name exactly matches."""
+    own = conn is None
+    conn = conn or get_conn(readonly=True)
+    try:
+        return _find_exact_matches_in_conn(conn, query, lang=lang)
+    finally:
+        if own:
+            conn.close()
+
+
+def _clean_query(q: str) -> str:
+    return _WHITESPACE.sub(" ", _FTS_SPECIAL.sub(" ", q)).strip()
+
+
+def _fts_expression(cleaned: str) -> str | None:
+    terms = [term for term in cleaned.split() if len(term) >= 3]
+    if not terms:
+        return None
+    return " AND ".join('"' + term.replace('"', '""') + '"' for term in terms)
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _search_fts(
+    conn: sqlite3.Connection, expression: str, lang: str | None, limit: int
+) -> list[sqlite3.Row]:
+    if lang:
+        return conn.execute(
+            """
+            SELECT a.app_id, a.name
+            FROM apps_fts fts
+            JOIN apps a ON a.app_id = fts.rowid
+            WHERE apps_fts MATCH ?
+              AND EXISTS (
+                  SELECT 1 FROM app_localized_names an
+                  WHERE an.app_id = a.app_id AND an.lang = ?
+              )
+            ORDER BY rank, a.app_id
+            LIMIT ?
+            """,
+            (expression, lang, limit),
+        ).fetchall()
+    return conn.execute(
+        """
+        SELECT a.app_id, a.name
+        FROM apps_fts fts
+        JOIN apps a ON a.app_id = fts.rowid
+        WHERE apps_fts MATCH ?
+        ORDER BY rank, a.app_id
+        LIMIT ?
+        """,
+        (expression, limit),
+    ).fetchall()
+
+
+def _search_like(
+    conn: sqlite3.Connection, raw_query: str, lang: str | None, limit: int
+) -> list[sqlite3.Row]:
+    pattern = f"%{_escape_like(raw_query)}%"
+    if lang:
+        return conn.execute(
+            """
+            SELECT a.app_id, a.name
+            FROM apps a
+            WHERE (
+                a.name LIKE ? ESCAPE '\\'
+                OR EXISTS (
+                    SELECT 1 FROM app_localized_names an
+                    WHERE an.app_id = a.app_id AND an.name LIKE ? ESCAPE '\\'
+                )
+            )
+              AND EXISTS (
+                  SELECT 1 FROM app_localized_names f
+                  WHERE f.app_id = a.app_id AND f.lang = ?
+              )
+            ORDER BY a.app_id
+            LIMIT ?
+            """,
+            (pattern, pattern, lang, limit),
+        ).fetchall()
+    return conn.execute(
+        """
+        SELECT a.app_id, a.name
+        FROM apps a
+        WHERE a.name LIKE ? ESCAPE '\\'
+           OR EXISTS (
+               SELECT 1 FROM app_localized_names an
+               WHERE an.app_id = a.app_id AND an.name LIKE ? ESCAPE '\\'
+           )
+        ORDER BY a.app_id
+        LIMIT ?
+        """,
+        (pattern, pattern, limit),
+    ).fetchall()
+
+
+def _is_relevant(query_compact: str, query_tokens: list[str], text: str) -> bool:
+    compact = comparison_key(text)
+    if not compact:
+        return False
+    if query_compact in compact:
+        return True
+    tokens = set(spaced_key(text).split())
+    hits = sum(
+        1 for token in query_tokens if token in tokens or token in compact
+    )
+    if len(query_tokens) <= 1:
+        return hits >= 1
+    return hits >= min(2, len(query_tokens))
+
+
+def _score_text(query_compact: str, query_tokens: list[str], text: str) -> float | None:
+    """Score a candidate name, keeping exact hits exclusively to the exact pass."""
+    compact = comparison_key(text)
+    if not compact:
+        return None
+    if not _is_relevant(query_compact, query_tokens, text):
+        return None
+    if compact == query_compact:
+        # Exact lookups are indexed separately.  Treat a compact equality here
+        # as a very strong fuzzy hit, never as a green exact hit.
+        return 96.0
+    if compact.startswith(query_compact):
+        return 82.0 + 10.0 * (len(query_compact) / max(len(compact), 1))
+    if query_compact in compact:
+        return 68.0 + 10.0 * (len(query_compact) / max(len(compact), 1))
+    spaced_tokens = set(spaced_key(text).split())
+    hits = sum(
+        1 for token in query_tokens if token in spaced_tokens or token in compact
+    )
+    if not query_tokens:
+        return None
+    return 30.0 + 40.0 * (hits / len(query_tokens))
+
+
+def _search_fuzzy_in_conn(
+    conn: sqlite3.Connection,
+    query: str,
+    limit: int,
+    lang: str | None = None,
+) -> list[dict]:
+    raw = _WHITESPACE.sub(" ", (query or "").strip())
+    if not raw:
+        return []
+    cleaned = _clean_query(_normalize_fts(raw))
+    if not cleaned:
+        return []
+    pool = max(200, min(max(limit, 1) * 10, 1000))
+    rows: list[sqlite3.Row] = []
+    expression = _fts_expression(cleaned)
+    if len(cleaned.replace(" ", "")) < 3 or expression is None:
+        rows = _search_like(conn, raw, lang, pool)
+    else:
+        rows = _search_fts(conn, expression, lang, pool)
+        # A trigram query can miss names with unusual separators or very short
+        # trailing tokens.  A contained LIKE pass is a recall fallback only; it
+        # is not used to hide database errors.
+        if not rows:
+            rows = _search_like(conn, raw, lang, pool)
+    if not rows:
+        return []
+
+    ids = list(dict.fromkeys(row["app_id"] for row in rows))
+    name_rows = _fetch_name_rows(conn, ids)
+    localized_by_id = _fetch_localized(conn, ids)
+    query_compact = comparison_key(raw)
+    query_tokens = spaced_key(raw).split()
+    candidates: list[dict] = []
+    for app_id in ids:
+        row = name_rows.get(app_id)
+        if row is None:
+            continue
+        name = row["name"] or ""
+        localized = localized_by_id.get(app_id, {})
+        best_score: float | None = None
+        best_basis = "fuzzy_name"
+        best_language: str | None = None
+        for text in [name, *localized.values()]:
+            score = _score_text(query_compact, query_tokens, text)
+            if score is not None and (best_score is None or score > best_score):
+                best_score = score
+        if best_score is None:
+            continue
+        name_score = _score_text(query_compact, query_tokens, name)
+        if name_score is not None and abs(name_score - best_score) < 1e-9:
+            best_basis = "fuzzy_name"
+            best_language = None
+        else:
+            best_basis = "fuzzy_localized"
+            best_language = next(
+                (
+                    language
+                    for language, loc_name in localized.items()
+                    if _score_text(query_compact, query_tokens, loc_name) is not None
+                    and abs((_score_text(query_compact, query_tokens, loc_name) or 0) - best_score) < 1e-9
+                ),
+                None,
+            )
+        candidates.append(
+            _make_candidate(
+                app_id,
+                name,
+                localized,
+                score=best_score,
+                match="fuzzy",
+                basis=best_basis,
+                matched_language=best_language,
+            )
+        )
+    candidates.sort(key=lambda item: (-item["score"], item["app_id"]))
+    return candidates[:limit]
+
+
+def search_fuzzy(
+    query: str,
+    limit: int = 20,
+    lang: str | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict]:
+    own = conn is None
+    conn = conn or get_conn(readonly=True)
+    try:
+        return _search_fuzzy_in_conn(conn, query, limit, lang=lang)
+    finally:
+        if own:
+            conn.close()
+
+
+def search(query: str, lang: str | None = None, limit: int = 20) -> list[dict]:
+    """Legacy-compatible fuzzy-only lookup (used by diagnostics/benchmarks)."""
+    if not query or not query.strip():
+        return []
+    rows = find_exact_matches(query, lang=lang)
+    if rows:
+        return rows[:limit]
+    return search_fuzzy(query, limit=limit, lang=lang)
+
+
+def get_app_by_id(app_id: int) -> dict | None:
+    conn = get_conn(readonly=True)
+    try:
+        row = conn.execute(
+            "SELECT app_id, name, change_number, updated_at FROM apps WHERE app_id = ?",
+            (app_id,),
+        ).fetchone()
+        if not row:
+            return None
+        names_rows = conn.execute(
+            "SELECT lang, name FROM app_localized_names WHERE app_id = ? ORDER BY id",
+            (app_id,),
+        ).fetchall()
+        return {
+            "app_id": row["app_id"],
+            "name": row["name"],
+            "change_number": row["change_number"],
+            "updated_at": row["updated_at"],
+            "localized": {
+                r["lang"]: r["name"] for r in names_rows if r["lang"] is not None
+            },
+        }
+    finally:
+        conn.close()
+
+
+def _rebuild_fts_in_conn(conn: sqlite3.Connection) -> int:
+    conn.execute("DELETE FROM apps_fts")
+    rows = conn.execute(
+        "SELECT app_id, name FROM apps ORDER BY app_id"
+    ).fetchall()
+    ids = [row["app_id"] for row in rows]
+    localized = _fetch_localized(conn, ids)
+    payload = []
+    for row in rows:
+        loc_text = " ".join(localized.get(row["app_id"], {}).values())
+        payload.append(
+            (row["app_id"], _normalize_fts(row["name"] or ""), _normalize_fts(loc_text))
+        )
+    conn.executemany(
+        "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)", payload
+    )
+    _set_state_in_conn(conn, "fts_version", FTS_VERSION)
+    return len(payload)
+
+
+def rebuild_fts() -> int:
     conn = get_conn()
-    row = conn.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
-    conn.close()
-    return row["value"] if row else None
+    try:
+        count = _rebuild_fts_in_conn(conn)
+        conn.commit()
+        logger.info("FTS rebuilt for %d apps", count)
+        return count
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
-def set_state(key, value):
+def validate_fts(conn: sqlite3.Connection | None = None) -> bool:
+    own = conn is None
+    # FTS5's integrity-check command opens a write transaction even though it
+    # only verifies shadow tables, so this maintenance check needs the worker's
+    # writable connection rather than the API's read-only connection.
+    conn = conn or get_conn(readonly=False)
+    try:
+        try:
+            conn.execute("INSERT INTO apps_fts(apps_fts) VALUES('integrity-check')")
+            apps_count = conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0]
+            fts_count = conn.execute("SELECT COUNT(*) FROM apps_fts").fetchone()[0]
+            return apps_count == fts_count
+        except sqlite3.DatabaseError:
+            logger.warning("FTS integrity validation failed", exc_info=True)
+            return False
+    finally:
+        if own:
+            conn.close()
+
+
+def ensure_fts() -> bool:
+    """Rebuild only when the format version differs or validation fails."""
     conn = get_conn()
-    conn.execute("""
-        INSERT INTO state (key, value) VALUES (?, ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value
-    """, (key, str(value)))
-    conn.commit()
-    conn.close()
+    try:
+        version = _state_in_conn(conn, "fts_version")
+        if version == FTS_VERSION and validate_fts(conn):
+            return False
+        logger.info("Rebuilding FTS index (stored version=%r, expected=%r)", version, FTS_VERSION)
+        _rebuild_fts_in_conn(conn)
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
-def _orig_word_hits(orig_words, name, localized):
-    """原始查询词作为完整子串在结果中的命中数"""
-    text = (name + " " + " ".join(localized.values())).lower()
-    return sum(1 for w in orig_words if w.lower() in text)
+def get_state(key: str, conn: sqlite3.Connection | None = None) -> str | None:
+    own = conn is None
+    conn = conn or get_conn(readonly=True)
+    try:
+        return _state_in_conn(conn, key)
+    finally:
+        if own:
+            conn.close()
 
 
-def _norm_part_hits(norm_parts, name, localized):
-    """归一化后的子词在结果中的命中数"""
-    text = (name + " " + " ".join(localized.values())).lower()
-    return sum(1 for p in norm_parts if p in text)
+def set_state(key: str, value: object) -> None:
+    conn = get_conn()
+    try:
+        _set_state_in_conn(conn, key, value)
+        conn.commit()
+    finally:
+        conn.close()
 
 
-def _compact_substring(word, name, localized):
-    """无空格原文是否是结果名（去分隔符）的子串"""
-    compact_q = word.lower()
-    def compact(s):
-        return _normalize_fts(s).lower().replace(" ", "")
-    texts = [compact(n) for n in [name] + list(localized.values())]
-    return any(compact_q in t for t in texts)
+def count_apps() -> int:
+    conn = get_conn(readonly=True)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0]
+    finally:
+        conn.close()
 
 
-def _clean_query(q):
-    return _FTS_SPECIAL.sub(' ', q).strip()
+def get_all_app_ids(conn: sqlite3.Connection | None = None) -> set[int]:
+    own = conn is None
+    conn = conn or get_conn(readonly=True)
+    try:
+        return {row[0] for row in conn.execute("SELECT app_id FROM apps")}
+    finally:
+        if own:
+            conn.close()
+
+
+def get_app_ids_after(cursor: int, limit: int) -> list[int]:
+    conn = get_conn(readonly=True)
+    try:
+        return [
+            row[0]
+            for row in conn.execute(
+                "SELECT app_id FROM apps WHERE app_id > ? ORDER BY app_id LIMIT ?",
+                (cursor, limit),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def readiness() -> tuple[bool, str]:
+    """Return (ready, reason) without raising for a missing/uninitialized DB."""
+    try:
+        conn = get_conn(readonly=True)
+    except sqlite3.Error:
+        return False, "database_unavailable"
+    try:
+        schema_version = _state_in_conn(conn, "schema_version")
+        if schema_version != SCHEMA_VERSION:
+            return False, "migrating"
+        if _state_in_conn(conn, "service_ready") != "1":
+            return False, "initializing"
+        # Touch the catalog and FTS table so a truncated/corrupt database is
+        # reported as not ready rather than as an empty search result.
+        conn.execute("SELECT 1 FROM apps LIMIT 1").fetchone()
+        conn.execute("SELECT 1 FROM apps_fts LIMIT 1").fetchone()
+        return True, "ready"
+    except sqlite3.Error:
+        logger.warning("Catalog readiness check failed", exc_info=True)
+        return False, "database_unavailable"
+    finally:
+        conn.close()

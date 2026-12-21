@@ -1,107 +1,79 @@
-"""
-全量初始化脚本，一次性运行。支持断点续传。
+"""Non-interactive catalog maintenance CLI.
 
-用法:
-    python init_db.py              # 从头开始
-    python init_db.py --start 5000 # 从第 5000 个 app 继续
-    python init_db.py --sync       # 增量同步：只补数据库中缺失的 App
+Normal deployments never call this: worker.py owns initialization, backfill,
+reconciliation and scheduled updates.  For one-off maintenance, stop the worker
+first so only one writer touches the SQLite volume.
+
+Usage:
+    python init_db.py                 # initialize or resume missing apps
+    python init_db.py --sync          # alias for the same non-interactive fill
+    python init_db.py --reconcile     # resume/run a full name reconciliation
+    python init_db.py --changes       # apply one PICS change window
 """
-import gevent.monkey
-gevent.monkey.patch_all()
+from __future__ import annotations
 
 import argparse
-from steam_utils import get_app_list, get_product_info, _create_client
-from db import init_db, insert_app, get_state, set_state, get_conn
+import json
+import logging
+import sys
+
 import config
+import db
+import scheduler
 
 
-def main(start_from=0):
-    init_db()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Steam catalog maintenance CLI")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--sync",
+        action="store_true",
+        help="Fill missing app IDs (default behavior; resumes saved progress)",
+    )
+    group.add_argument(
+        "--reconcile",
+        action="store_true",
+        help="Re-fetch existing apps to repair stale names, resuming from cursor",
+    )
+    group.add_argument(
+        "--changes",
+        action="store_true",
+        help="Apply one PICS change window without advancing past failures",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="With --reconcile, ignore the normal interval and start a new pass",
+    )
+    args = parser.parse_args(argv)
 
-    if start_from == 0:
-        saved = get_state("init_progress")
-        if saved:
-            saved_val = int(saved)
-            if saved_val > 0:
-                print(f"Found saved progress: {saved_val}. Resume? (y/n)")
-                choice = input().strip().lower()
-                if choice == "y":
-                    start_from = saved_val
-
-    all_apps = get_app_list()
-    total = len(all_apps)
-    print(f"Total apps: {total}")
-
-    client = _create_client()
-
+    logging.basicConfig(
+        level=getattr(logging, config.LOG_LEVEL, logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    db.init_db()
+    db.ensure_fts()
     try:
-        for i in range(start_from, total, config.CHUNK_SIZE):
-            chunk = all_apps[i : i + config.CHUNK_SIZE]
-            try:
-                results = get_product_info(chunk, client=client)
-                for app_id, data in results.items():
-                    insert_app(app_id, data["name"], data["names"])
-
-                progress = i + len(chunk)
-                set_state("init_progress", str(progress))
-                print(f"Progress: {progress}/{total}")
-            except Exception as e:
-                print(f"Error at index {i}: {e}")
-                print(f"Restart with: python init_db.py --start {i}")
-                break
-    finally:
-        client.disconnect()
-
-    print("Initialization complete.")
-
-
-def sync():
-    """增量同步：拉取全量 App 列表，只补数据库中缺失的 ID"""
-    init_db()
-    all_apps = get_app_list()
-    existed = _get_existing_app_ids()
-    missing = [aid for aid in all_apps if aid not in existed]
-    total = len(missing)
-    print(f"Total apps: {len(all_apps)}, missing: {total}")
-
-    if not missing:
-        print("Already up to date.")
-        return
-
-    client = _create_client()
-    inserted = 0
-    try:
-        for i in range(0, total, config.CHUNK_SIZE):
-            chunk = missing[i : i + config.CHUNK_SIZE]
-            try:
-                results = get_product_info(chunk, client=client)
-                for app_id, data in results.items():
-                    insert_app(app_id, data["name"], data["names"])
-                    inserted += 1
-                print(f"Progress: {i + len(chunk)}/{total}")
-            except Exception as e:
-                print(f"Error at index {i}: {e}")
-                break
-    finally:
-        client.disconnect()
-
-    print(f"Sync complete. Inserted {inserted} apps.")
-
-
-def _get_existing_app_ids():
-    conn = get_conn()
-    ids = {r[0] for r in conn.execute("SELECT app_id FROM apps")}
-    conn.close()
-    return ids
+        if args.reconcile:
+            result = scheduler.reconcile_catalog(force=args.force)
+        elif args.changes:
+            result = scheduler.check_changelist()
+        else:
+            result = scheduler.initialize_catalog()
+    except Exception as exc:  # explicit non-zero exit and a clear report
+        print(
+            json.dumps(
+                {
+                    "status": "failed",
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--start", type=int, default=0)
-    parser.add_argument("--sync", action="store_true")
-    args = parser.parse_args()
-
-    if args.sync:
-        sync()
-    else:
-        main(start_from=args.start)
+    sys.exit(main())

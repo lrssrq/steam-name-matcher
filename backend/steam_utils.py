@@ -11,6 +11,10 @@ _proxy_dict = None
 _socks_available = False
 
 
+class SteamRequestError(RuntimeError):
+    """A Steam list, PICS or product request did not return usable data."""
+
+
 def _setup_socks():
     global _socks_available
     if not config.USE_PROXY:
@@ -80,9 +84,12 @@ def get_app_list():
         if config.STEAM_API_KEY:
             params["key"] = config.STEAM_API_KEY
 
-        resp = requests.get(url, params=params, timeout=30, proxies=_get_proxy())
-        resp.raise_for_status()
-        data = resp.json()["response"]
+        try:
+            resp = requests.get(url, params=params, timeout=30, proxies=_get_proxy())
+            resp.raise_for_status()
+            data = resp.json()["response"]
+        except (requests.RequestException, ValueError, KeyError) as exc:
+            raise SteamRequestError("Steam app-list request failed") from exc
 
         apps = data.get("apps", [])
         all_apps.extend(app["appid"] for app in apps)
@@ -109,35 +116,41 @@ def _pics_get_changes_since(change_number, want_apps, want_packages, client=None
         msg.body.send_package_info_changes = want_packages
 
         resp = client.send_job_and_wait(msg, timeout=config.STEAM_TIMEOUT)
-        if resp:
-            return resp
-    except Exception:
-        logger.warning(
-            "PICS request failed for change_number=%s", change_number, exc_info=True
-        )
+        if resp is None:
+            raise SteamRequestError(
+                f"PICS request returned no response for change_number={change_number}"
+            )
+        return resp
+    except SteamRequestError:
+        raise
+    except Exception as exc:
+        raise SteamRequestError(
+            f"PICS request failed for change_number={change_number}"
+        ) from exc
     finally:
         if own_client:
             client.disconnect()
-    return None
 
 
 def get_change_number(client=None):
     """获取当前最新的 change number"""
     body = _pics_get_changes_since(0, False, False, client=client)
-    if body:
-        return getattr(body, 'current_change_number', 0)
-    return 0
+    return int(getattr(body, "current_change_number", 0))
 
 
 def get_changes_since(change_number, client=None):
     """获取自某 change number 以来变化的 app_id 列表"""
     body = _pics_get_changes_since(change_number, True, True, client=client)
-    if not body:
-        return {"apps": [], "packages": []}
 
     apps = [c.appid for c in getattr(body, 'app_changes', [])]
     packages = [c.packageid for c in getattr(body, 'package_changes', [])]
-    return {"apps": apps, "packages": packages}
+    return {
+        "apps": apps,
+        "packages": packages,
+        "current_change_number": int(
+            getattr(body, "current_change_number", change_number)
+        ),
+    }
 
 
 def get_product_info(app_ids, client=None):
@@ -150,7 +163,9 @@ def get_product_info(app_ids, client=None):
         info = client.get_product_info(apps=app_ids, timeout=config.STEAM_TIMEOUT)
         result = {}
         if not info or "apps" not in info:
-            return result
+            raise SteamRequestError(
+                f"PICS product info returned no apps payload for {len(app_ids)} ids"
+            )
 
         for app_id_str, data in info["apps"].items():
             app_id = int(app_id_str)

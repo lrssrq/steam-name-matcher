@@ -1,64 +1,417 @@
+"""Resumable catalog bootstrap, reconciliation, and reliable PICS updates.
+
+Only the dedicated worker process calls these functions in production.  Each
+state transition is persisted only after the corresponding Steam data has been
+written successfully.  In particular, a failed product chunk never advances the
+catalog change number.
+"""
+from __future__ import annotations
+
 import logging
-from apscheduler.schedulers.background import BackgroundScheduler
-from steam_utils import _create_client, get_change_number, get_changes_since, get_product_info
-from db import get_state, set_state, insert_app
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterable
+
 import config
+import db
+from steam_utils import (
+    SteamRequestError,
+    _create_client,
+    get_app_list,
+    get_change_number,
+    get_changes_since,
+    get_product_info,
+)
 
 logger = logging.getLogger(__name__)
 
-scheduler = BackgroundScheduler()
 _client = None
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def _get_persistent_client():
     global _client
-    if _client is None or not _client.connected:
+    if _client is None or not getattr(_client, "connected", False):
         _client = _create_client()
     return _client
 
 
-def check_changelist():
-    client = _get_persistent_client()
-
-    prev = get_state("change_number")
-    current = get_change_number(client=client)
-
-    if not current:
-        return
-
-    if not prev:
-        set_state("change_number", str(current))
-        return
-
-    prev_int = int(prev)
-    current_int = int(current)
-
-    if prev_int == current_int:
-        return
-
-    changes = get_changes_since(prev_int, client=client)
-    if not changes or not changes.get("apps"):
-        set_state("change_number", str(current))
-        return
-
-    apps = changes["apps"]
-    for i in range(0, len(apps), config.CHUNK_SIZE):
-        chunk = apps[i : i + config.CHUNK_SIZE]
+def _reset_client() -> None:
+    global _client
+    old = _client
+    _client = None
+    if old is not None:
         try:
-            results = get_product_info(chunk, client=client)
-            for app_id, data in results.items():
-                insert_app(app_id, data["name"], data["names"], current_int)
+            old.disconnect()
         except Exception:
-            logger.warning("Failed to update chunk at %s", i, exc_info=True)
-
-    set_state("change_number", str(current))
-    logger.info("Updated %d apps to change %d", len(apps), current_int)
+            logger.debug("Failed to disconnect Steam client", exc_info=True)
 
 
-def start():
-    scheduler.add_job(
-        check_changelist, "interval", seconds=15, id="changelist",
-        max_instances=1, misfire_grace_time=10,
+def _load_app_list(loader: Callable[[], Iterable[int]] | None = None) -> list[int]:
+    source = loader or get_app_list
+    return list(dict.fromkeys(int(app_id) for app_id in source()))
+
+
+def _invoke_product_loader(
+    product_loader: Callable[[list[int], Any], dict] | None,
+    app_ids: list[int],
+    client: Any,
+) -> dict:
+    if product_loader is not None:
+        return product_loader(app_ids, client)
+    return get_product_info(app_ids, client=client)
+
+
+def _fetch_chunk(
+    app_ids: list[int],
+    *,
+    client: Any = None,
+    product_loader: Callable[[list[int], Any], dict] | None = None,
+    retries: int | None = None,
+) -> dict:
+    """Fetch one product chunk with bounded retries; raise if all fail."""
+    attempts = (config.STEAM_RETRIES if retries is None else retries) + 1
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        active_client = client if client is not None else _get_persistent_client()
+        try:
+            return _invoke_product_loader(product_loader, app_ids, active_client)
+        except Exception as exc:  # transport/PICS errors, never writes here
+            last_error = exc
+            logger.warning(
+                "Product chunk failed (attempt %d/%d, %d ids, first=%s, last=%s): %s",
+                attempt + 1,
+                attempts,
+                len(app_ids),
+                app_ids[0] if app_ids else None,
+                app_ids[-1] if app_ids else None,
+                exc,
+            )
+            if client is None:
+                _reset_client()
+            if attempt + 1 < attempts:
+                delay = config.STEAM_RETRY_BACKOFF_SECONDS * (2**attempt)
+                if delay > 0:
+                    time.sleep(delay)
+    raise SteamRequestError(
+        f"Steam product chunk failed after {attempts} attempts"
+    ) from last_error
+
+
+def _load_with_retry(
+    loader: Callable[[Any], Any],
+    *,
+    client: Any = None,
+    retries: int | None = None,
+    description: str = "Steam request",
+) -> Any:
+    attempts = (config.STEAM_RETRIES if retries is None else retries) + 1
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        active_client = client if client is not None else _get_persistent_client()
+        try:
+            return loader(active_client)
+        except Exception as exc:
+            last_error = exc
+            logger.warning(
+                "%s failed (attempt %d/%d): %s",
+                description,
+                attempt + 1,
+                attempts,
+                exc,
+            )
+            if client is None:
+                _reset_client()
+            if attempt + 1 < attempts:
+                delay = config.STEAM_RETRY_BACKOFF_SECONDS * (2**attempt)
+                if delay > 0:
+                    time.sleep(delay)
+    raise SteamRequestError(
+        f"{description} failed after {attempts} attempts"
+    ) from last_error
+
+
+def _records(results: dict | None) -> list[tuple[int, str, dict]]:
+    records: list[tuple[int, str, dict]] = []
+    for app_id, data in (results or {}).items():
+        if not isinstance(data, dict):
+            continue
+        records.append(
+            (
+                int(app_id),
+                str(data.get("name") or ""),
+                data.get("names") or {},
+            )
+        )
+    return records
+
+
+def _write_products(
+    results: dict | None,
+    *,
+    change_number: int | None = None,
+    only_if_changed: bool = False,
+) -> int:
+    records = _records(results)
+    if not records:
+        return 0
+    return db.upsert_apps(
+        records, change_number=change_number, only_if_changed=only_if_changed
     )
-    scheduler.start()
-    logger.info("Scheduler started")
+
+
+def initialize_catalog(
+    client: Any = None,
+    *,
+    app_list_loader: Callable[[], Iterable[int]] | None = None,
+    product_loader: Callable[[list[int], Any], dict] | None = None,
+    retries: int | None = None,
+) -> dict[str, Any]:
+    """Initialize or resume the full catalog without interactive prompts.
+
+    Progress is an index into the current Steam app list.  A second pass looks
+    for any IDs missing *before* the saved index as well, then reports complete.
+    """
+    db.init_db()
+    all_apps = _load_with_retry(
+        lambda _client: _load_app_list(app_list_loader),
+        client=client,
+        retries=retries,
+        description="Steam app-list request",
+    )
+    total = len(all_apps)
+    if total == 0:
+        raise SteamRequestError("Steam app-list request returned zero apps")
+    saved_raw = db.get_state("init_progress")
+    try:
+        saved = max(0, min(int(saved_raw or 0), total))
+    except ValueError:
+        saved = 0
+    logger.info("Catalog initialization: %d total apps, resuming at index %d", total, saved)
+    db.set_state("init_total", total)
+    db.set_state("init_status", "running")
+    db.set_state("last_init_error", "")
+    existing = db.get_all_app_ids()
+    inserted = 0
+    try:
+        for start in range(saved, total, config.CHUNK_SIZE):
+            chunk = all_apps[start : start + config.CHUNK_SIZE]
+            missing = [app_id for app_id in chunk if app_id not in existing]
+            if missing:
+                results = _fetch_chunk(
+                    missing,
+                    client=client,
+                    product_loader=product_loader,
+                    retries=retries,
+                )
+                written = _write_products(results)
+                inserted += written
+                existing.update(int(app_id) for app_id in results)
+            db.set_state("init_progress", min(start + len(chunk), total))
+            logger.info("Catalog initialization progress: %d/%d", start + len(chunk), total)
+
+        # Fill gaps that may have been missing before an imported legacy
+        # checkpoint.  A full catalog ID check is intentionally independent of
+        # name reconciliation, which handles stale names for existing IDs.
+        missing_all = [app_id for app_id in all_apps if app_id not in existing]
+        for offset in range(0, len(missing_all), config.CHUNK_SIZE):
+            chunk = missing_all[offset : offset + config.CHUNK_SIZE]
+            results = _fetch_chunk(
+                chunk, client=client, product_loader=product_loader, retries=retries
+            )
+            inserted += _write_products(results)
+            existing.update(int(app_id) for app_id in results)
+            logger.info(
+                "Catalog gap backfill: %d/%d",
+                min(offset + len(chunk), len(missing_all)),
+                len(missing_all),
+            )
+
+        db.set_state("init_progress", total)
+        db.set_state("init_status", "complete")
+        db.set_state("last_init_error", "")
+        return {"status": "complete", "total": total, "inserted": inserted}
+    except Exception as exc:
+        db.set_state("init_status", "failed")
+        db.set_state("last_init_error", f"{_now_iso()} {type(exc).__name__}: {str(exc)[:400]}")
+        raise
+
+
+def reconcile_catalog(
+    client: Any = None,
+    *,
+    product_loader: Callable[[list[int], Any], dict] | None = None,
+    force: bool = False,
+    retries: int | None = None,
+) -> dict[str, Any]:
+    """Compare existing app IDs against Steam again, resuming from a cursor.
+
+    This is the non-destructive answer to "missing ID only" backfills: an app
+    already present under a stale name is fetched and replaced when its name or
+    any localized name changed.  Unchanged rows are only read.
+    """
+    now = int(time.time())
+    running = db.get_state("reconcile_running") == "1"
+    if not running:
+        last_completed = int(db.get_state("reconcile_last_completed_at") or 0)
+        required = db.get_state("reconcile_required") == "1"
+        if not force and not required and now - last_completed < config.RECONCILE_INTERVAL_SECONDS:
+            return {"status": "skipped", "checked": 0, "changed": 0}
+        db.set_state("reconcile_running", "1")
+        db.set_state("reconcile_cursor", "0")
+        db.set_state("reconcile_started_at", str(now))
+        cursor = 0
+    else:
+        cursor = int(db.get_state("reconcile_cursor") or 0)
+        logger.info("Resuming catalog reconciliation from app_id > %d", cursor)
+
+    checked = 0
+    changed = 0
+    try:
+        while True:
+            ids = db.get_app_ids_after(cursor, config.CHUNK_SIZE)
+            if not ids:
+                break
+            results = _fetch_chunk(
+                ids, client=client, product_loader=product_loader, retries=retries
+            )
+            written = _write_products(results, change_number=None, only_if_changed=True)
+            checked += len(ids)
+            changed += written
+            cursor = ids[-1]
+            db.set_state("reconcile_cursor", str(cursor))
+            logger.info(
+                "Catalog reconciliation: checked=%d, changed=%d, cursor=%d",
+                checked,
+                changed,
+                cursor,
+            )
+        db.set_state("reconcile_running", "0")
+        db.set_state("reconcile_required", "0")
+        db.set_state("reconcile_last_completed_at", str(int(time.time())))
+        db.set_state("last_reconcile_error", "")
+        return {"status": "complete", "checked": checked, "changed": changed}
+    except Exception as exc:
+        db.set_state(
+            "last_reconcile_error",
+            f"{_now_iso()} {type(exc).__name__}: {str(exc)[:400]}",
+        )
+        raise
+
+
+def check_changelist(
+    client: Any = None,
+    *,
+    changes_loader: Callable[[int, Any], dict] | None = None,
+    product_loader: Callable[[list[int], Any], dict] | None = None,
+    retries: int | None = None,
+) -> dict[str, Any]:
+    """Apply one PICS change window and advance state only after every chunk."""
+    db.set_state("last_sync_attempt_at", _now_iso())
+
+    try:
+        prev_raw = db.get_state("change_number")
+        if prev_raw is None or not str(prev_raw).strip():
+            baseline = _load_with_retry(
+                lambda active: get_change_number(client=active),
+                client=client,
+                retries=retries,
+                description="PICS baseline change-number request",
+            )
+            baseline_int = int(baseline)
+            if baseline_int <= 0:
+                raise SteamRequestError("PICS baseline change number was empty")
+            db.set_state("change_number", str(baseline_int))
+            db.set_state("last_sync_success_at", _now_iso())
+            db.set_state("last_sync_result", "baseline")
+            db.set_state("last_sync_error", "")
+            return {
+                "status": "baseline",
+                "previous": None,
+                "advanced_to": baseline_int,
+                "apps": 0,
+                "written": 0,
+            }
+
+        previous = int(prev_raw)
+        loader = changes_loader or (
+            lambda change_number, active: get_changes_since(
+                change_number, client=active
+            )
+        )
+        changes = _load_with_retry(
+            lambda active: loader(previous, active),
+            client=client,
+            retries=retries,
+            description=f"PICS changes request since {previous}",
+        )
+        if not isinstance(changes, dict):
+            raise SteamRequestError("PICS changes response was not a mapping")
+        target = int(changes.get("current_change_number", previous))
+        if target < previous:
+            raise SteamRequestError(
+                f"PICS change number moved backwards: {previous} -> {target}"
+            )
+        apps = list(dict.fromkeys(int(app_id) for app_id in changes.get("apps", [])))
+        if not apps:
+            if target != previous:
+                db.set_state("change_number", str(target))
+            db.set_state("last_sync_success_at", _now_iso())
+            db.set_state("last_sync_result", "no_changes")
+            db.set_state("last_sync_error", "")
+            return {
+                "status": "no_changes",
+                "previous": previous,
+                "advanced_to": target,
+                "apps": 0,
+                "written": 0,
+            }
+
+        written = 0
+        for start in range(0, len(apps), config.CHUNK_SIZE):
+            chunk = apps[start : start + config.CHUNK_SIZE]
+            results = _fetch_chunk(
+                chunk,
+                client=client,
+                product_loader=product_loader,
+                retries=retries,
+            )
+            written += _write_products(results, change_number=target)
+            logger.info(
+                "PICS chunk applied: window=%s->%s, chunk=%d..%d/%d, written_total=%d",
+                previous,
+                target,
+                start,
+                min(start + len(chunk), len(apps)),
+                len(apps),
+                written,
+            )
+
+        # Only now is the whole change window known to be written.
+        db.set_state("change_number", str(target))
+        db.set_state("last_sync_success_at", _now_iso())
+        db.set_state("last_sync_result", "updated")
+        db.set_state("last_sync_error", "")
+        logger.info(
+            "PICS update complete: change %d -> %d, apps=%d, written=%d",
+            previous,
+            target,
+            len(apps),
+            written,
+        )
+        return {
+            "status": "updated",
+            "previous": previous,
+            "advanced_to": target,
+            "apps": len(apps),
+            "written": written,
+        }
+    except Exception as exc:
+        db.set_state(
+            "last_sync_error",
+            f"{_now_iso()} {type(exc).__name__}: {str(exc)[:400]}",
+        )
+        raise
