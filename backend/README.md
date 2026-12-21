@@ -67,3 +67,10 @@ worker 已完成迁移/初始化/核对（`service_ready=1` 且 schema 正确）
 `force_full_update` / `force_full_app_update` 会触发全量应用列表刷新与既有名称
 核对，成功后才推进 `change_number`。原始 PICS 产品响应中的 `unknown_appids`
 会作为明确不可用项记录，不进入补偿队列。
+
+首次 `worker.bootstrap()` 会在 `GetAppList` 前执行
+`scheduler.capture_change_baseline()`：若 `change_number` 为空，则先持久化当前
+PICS 变更编号，初始化中断后不会覆盖；全量初始化与核对完成后，就绪前会先执行
+一次 `check_changelist()`，从保存的基线追赶初始化期间发生的变更。整批超时等
+请求异常也会更新补偿记录的退避，游戏数据写入与对应 `pending_products` 清理在
+同一个 `upsert_apps(..., clear_pending_ids=...)` 事务内完成。

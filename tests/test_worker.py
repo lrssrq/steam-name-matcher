@@ -52,6 +52,8 @@ def test_worker_main_boots_logs_and_runs_one_sync_cycle(tmp_path):
         worker.scheduler.initialize_catalog = fake_initialize
         worker.scheduler.reconcile_catalog = fake_reconcile
         worker.scheduler.check_changelist = fake_changes
+        worker.scheduler.get_change_number = lambda client=None: 100
+        worker.scheduler._get_persistent_client = lambda: object()
 
         def timeout_once_then_bootstrap():
             boot_attempts["count"] += 1
@@ -67,9 +69,9 @@ def test_worker_main_boots_logs_and_runs_one_sync_cycle(tmp_path):
             sleeps["count"] += 1
             if sleeps["count"] == 1:
                 return
-            # One reconcile during bootstrap, then one more at the end of the
-            # first scheduled loop iteration.
-            assert calls == {"init": 1, "changes": 1, "reconcile": 2}, calls
+            # One reconcile and one catch-up check during bootstrap, then one
+            # more of each at the end of the first scheduled loop iteration.
+            assert calls == {"init": 1, "changes": 2, "reconcile": 2}, calls
             raise SystemExit(0)
 
         worker.time.sleep = stop_after_one_cycle
@@ -123,6 +125,8 @@ def test_worker_bootstrap_refuses_to_mark_an_empty_catalog_ready(tmp_path):
         worker.scheduler.reconcile_catalog = lambda: {
             "status": "skipped", "checked": 0, "changed": 0
         }
+        worker.scheduler.get_change_number = lambda client=None: 100
+        worker.scheduler._get_persistent_client = lambda: object()
 
         try:
             worker.bootstrap()

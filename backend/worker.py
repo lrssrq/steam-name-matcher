@@ -81,6 +81,10 @@ def bootstrap() -> dict:
     if need_reconcile:
         db.set_state("reconcile_required", "1")
 
+    # Capture this before GetAppList/full bootstrap.  It is the starting point
+    # for catching up changes that occur while the large catalog is loading,
+    # and it stays persisted if bootstrap is interrupted and retried.
+    baseline_change = scheduler.capture_change_baseline()
     init_result = scheduler.initialize_catalog()
     if not previous["had_catalog"]:
         # A fresh full initialization has just fetched every name.  Existing
@@ -92,6 +96,10 @@ def bootstrap() -> dict:
         raise RuntimeError(
             "Catalog bootstrap produced zero usable apps; refusing to mark ready"
         )
+    # The app list can be minutes old by the time initialization finishes.
+    # Catch up every PICS change since the pre-initialization baseline before
+    # opening the service; failures leave service_ready unset and are retried.
+    catch_up_result = scheduler.check_changelist()
     db.set_state("service_ready", "1")
     ready, reason = db.readiness()
     if not ready:
@@ -100,6 +108,8 @@ def bootstrap() -> dict:
     db.set_state("worker_started_at", str(int(time.time())))
     summary = {
         "init": init_result,
+        "baseline_change": baseline_change,
+        "catch_up": catch_up_result,
         "reconcile": reconcile_result,
         "fts_rebuilt": rebuilt_fts,
         "reconciled_legacy_metadata": need_reconcile,

@@ -278,12 +278,16 @@ def _write_products(
     *,
     change_number: int | None = None,
     only_if_changed: bool = False,
+    clear_pending_ids: Iterable[int] | None = None,
 ) -> int:
     records = _records(results)
-    if not records:
+    if not records and not clear_pending_ids:
         return 0
     return db.upsert_apps(
-        records, change_number=change_number, only_if_changed=only_if_changed
+        records,
+        change_number=change_number,
+        only_if_changed=only_if_changed,
+        clear_pending_ids=clear_pending_ids,
     )
 
 
@@ -499,6 +503,34 @@ def _perform_force_refresh(
     return {"init": init_result, "reconcile": reconcile_result}
 
 
+def capture_change_baseline(client: Any = None, retries: int | None = None) -> int:
+    """Persist the PICS change number *before* fetching the full app list.
+
+    If bootstrap is interrupted, this starting point stays in state and the
+    next attempt will not replace it.  After initialization the normal
+    changelist loop catches up every change since this saved baseline instead
+    of adopting the (newer) current number as its starting point.
+    """
+    raw = db.get_state("change_number")
+    if raw is not None and str(raw).strip():
+        return int(raw)
+    baseline = _load_with_retry(
+        lambda active: get_change_number(client=active),
+        client=client,
+        retries=retries,
+        description="PICS baseline change-number request",
+    )
+    baseline_int = int(baseline)
+    if baseline_int <= 0:
+        raise SteamRequestError("PICS baseline change number was empty")
+    db.set_state("change_number", str(baseline_int))
+    logger.info(
+        "Captured PICS baseline change number %d before catalog initialization",
+        baseline_int,
+    )
+    return baseline_int
+
+
 def check_changelist(
     client: Any = None,
     *,
@@ -642,15 +674,17 @@ def check_changelist(
                     config.PENDING_PRODUCT_PARK_AFTER,
                     _ids_preview(exc.missing_ids),
                 )
-            # IDs successfully resolved by this chunk (including explicit
-            # unavailable/unknown markers) no longer need compensation.
-            db.clear_pending_products(results.keys())
             unavailable_ids.extend(
                 app_id
                 for app_id in chunk
                 if app_id in results and _is_unavailable(results[app_id])
             )
-            written += _write_products(results, change_number=target)
+            # App rows and compensation-row cleanup commit/rollback together.
+            written += _write_products(
+                results,
+                change_number=target,
+                clear_pending_ids=results.keys(),
+            )
             logger.info(
                 "PICS chunk applied: window=%s->%s, chunk=%d..%d/%d, written_total=%d",
                 previous,
@@ -752,9 +786,10 @@ def retry_pending_products(
             still_missing += len(exc.missing_ids)
             if exc.partial_results:
                 written += _write_products(
-                    exc.partial_results, change_number=change_number
+                    exc.partial_results,
+                    change_number=change_number,
+                    clear_pending_ids=exc.partial_results.keys(),
                 )
-                db.clear_pending_products(exc.partial_results.keys())
                 checked += len(exc.partial_results)
             logger.warning(
                 "Pending product retry still missing %d app IDs: %s",
@@ -762,8 +797,29 @@ def retry_pending_products(
                 _ids_preview(exc.missing_ids),
             )
             continue
-        written += _write_products(results, change_number=change_number)
-        db.clear_pending_products(results.keys())
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            # A whole-batch timeout/connection failure must also move the
+            # record's next_attempt_at forward; otherwise failing head rows
+            # are selected again immediately and starve due tail records.
+            db.record_pending_products(
+                chunk,
+                error=f"{type(exc).__name__}: {str(exc)[:300]}",
+            )
+            still_missing += len(chunk)
+            logger.warning(
+                "Pending product batch request failed for %d app IDs; "
+                "backoff scheduled: %s",
+                len(chunk),
+                exc,
+            )
+            continue
+        written += _write_products(
+            results,
+            change_number=change_number,
+            clear_pending_ids=results.keys(),
+        )
         checked += len(chunk)
         logger.info(
             "Pending product retry resolved %d app IDs (written=%d)",

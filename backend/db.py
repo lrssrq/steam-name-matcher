@@ -90,6 +90,23 @@ def _state_in_conn(conn: sqlite3.Connection, key: str) -> str | None:
     return row["value"] if row else None
 
 
+def _delete_pending_ids_in_conn(
+    conn: sqlite3.Connection, app_ids: Iterable[int]
+) -> int:
+    ids = sorted({int(app_id) for app_id in app_ids})
+    removed = 0
+    for start in range(0, len(ids), 400):
+        chunk = ids[start : start + 400]
+        placeholders = ",".join("?" for _ in chunk)
+        cursor = conn.execute(
+            f"DELETE FROM pending_products WHERE app_id IN ({placeholders})",
+            chunk,
+        )
+        if cursor.rowcount and cursor.rowcount > 0:
+            removed += cursor.rowcount
+    return removed
+
+
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
@@ -309,6 +326,7 @@ def upsert_apps(
     change_number: int | None = None,
     *,
     only_if_changed: bool = False,
+    clear_pending_ids: Iterable[int] | None = None,
 ) -> int:
     """Write a whole fetched chunk in one transaction.
 
@@ -330,6 +348,10 @@ def upsert_apps(
                 only_if_changed=only_if_changed,
             ):
                 written += 1
+        if clear_pending_ids is not None:
+            # The pending rows must disappear in the same transaction as the
+            # app rows they compensate.  A failed insert rolls both back.
+            _delete_pending_ids_in_conn(conn, clear_pending_ids)
         conn.commit()
         return written
     except Exception:
@@ -943,16 +965,8 @@ def clear_pending_products(app_ids: Iterable[int]) -> int:
         return 0
     conn = get_conn()
     try:
-        removed = 0
         conn.execute("BEGIN")
-        for start in range(0, len(ids), 400):
-            chunk = ids[start : start + 400]
-            placeholders = ",".join("?" for _ in chunk)
-            cursor = conn.execute(
-                f"DELETE FROM pending_products WHERE app_id IN ({placeholders})",
-                chunk,
-            )
-            removed += cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
+        removed = _delete_pending_ids_in_conn(conn, ids)
         conn.commit()
         return removed
     except Exception:

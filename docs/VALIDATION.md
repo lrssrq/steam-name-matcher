@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 111 passed（详见下方命令与覆盖） |
+| 后端 `pytest` | 114 passed（详见下方命令与覆盖） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
@@ -68,6 +68,9 @@ Set-Location ..
 - `tests/test_sync_review.py`：第三轮验收提供的 4 个离线边界用例：强制刷新不复用
   旧中断游标、补偿队列尾项最终获得处理、损坏 VDF 不得静默标为不可用、停靠阈值
   按 AppID 独立判断。
+- `tests/test_sync_recovery.py`：第四轮验收提供的 3 个离线边界用例：初始化前先
+  保存变更基线并在就绪前追赶初始化期间的新应用；补偿队列遇到整批超时也会更新
+  退避而不饿死尾项；游戏写入失败时原有补偿记录不会被提前删除（同一事务回滚）。
 - `tests/test_worker.py`：在独立子进程启动真实 `worker.main()`（只替换联网的
   scheduler 调用），验证 worker 自身的日志/入口不会出现未定义名称、bootstrap
   与一个同步循环能完成，并检查 `service_ready=1`；另验证空目录即使
