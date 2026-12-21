@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "search-batch-response.schema.json",
+  "title": "SearchBatchResponse",
+  "description": "公开批量搜索响应。每个原始行 id 都有对应结果；重复名称共享后端结果但不共享手选。",
+  "type": "object",
+  "required": ["results"],
+  "properties": {
+    "results": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/batchResult" }
+    },
+    "meta": {
+      "type": "object",
+      "properties": {
+        "requestedLines": { "type": "integer", "minimum": 1 },
+        "uniqueQueries": { "type": "integer", "minimum": 1 },
+        "rateLimit": {
+          "type": "object",
+          "properties": {
+            "limit": { "type": "integer", "minimum": 1 },
+            "remaining": { "type": "integer", "minimum": 0 },
+            "resetAt": { "type": "string", "format": "date-time" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "batchResult": {
+      "oneOf": [
+        {
+          "allOf": [
+            { "$ref": "search-outcome.schema.json" },
+            {
+              "type": "object",
+              "required": ["id", "ok"],
+              "properties": {
+                "id": { "type": "string" },
+                "ok": { "const": true }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["id", "ok", "error"],
+          "properties": {
+            "id": { "type": "string" },
+            "ok": { "const": false },
+            "error": {
+              "type": "object",
+              "required": ["code", "message"],
+              "properties": {
+                "code": { "type": "string" },
+                "message": { "type": "string" },
+                "retryable": { "type": "boolean" },
+                "retryAfterSeconds": { "type": "integer", "minimum": 1 }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

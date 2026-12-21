@@ -1,0 +1,39 @@
+{
+  "original_query": "Portal 2 15r",
+  "query_used": "Portal 2",
+  "price": "15r",
+  "strip_prices": true,
+  "match_type": "exact",
+  "match_basis": "exact_name",
+  "review_required": false,
+  "exact_match_count": 1,
+  "candidates": [
+    {
+      "app_id": 620,
+      "name": "Portal 2",
+      "localized": {
+        "english": "Portal 2",
+        "schinese": "传送门2"
+      },
+      "score": 100,
+      "match": "exact",
+      "match_basis": "exact_name",
+      "matched_language": null
+    }
+  ],
+  "count": 1,
+  "results": [
+    {
+      "app_id": 620,
+      "name": "Portal 2",
+      "localized": {
+        "english": "Portal 2",
+        "schinese": "传送门2"
+      },
+      "score": 100,
+      "match": "exact",
+      "match_basis": "exact_name",
+      "matched_language": null
+    }
+  ]
+}

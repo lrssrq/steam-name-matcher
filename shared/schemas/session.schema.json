@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "session.schema.json",
+  "title": "PublicServerConfig",
+  "description": "GET /api/session 返回的公开运行时配置；不包含任何服务端密钥。",
+  "type": "object",
+  "required": ["configured", "verified", "siteKey", "limits", "rateLimit"],
+  "properties": {
+    "configured": { "type": "boolean" },
+    "verified": { "type": "boolean" },
+    "siteKey": { "type": ["string", "null"] },
+    "limits": {
+      "type": "object",
+      "required": ["maxLines", "maxLineLength", "maxCandidates", "batchSize"],
+      "properties": {
+        "maxLines": { "type": "integer", "minimum": 1 },
+        "maxLineLength": { "type": "integer", "minimum": 1 },
+        "maxCandidates": { "type": "integer", "minimum": 1 },
+        "batchSize": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "rateLimit": {
+      "type": "object",
+      "required": ["queries", "windowSeconds"],
+      "properties": {
+        "queries": { "type": "integer", "minimum": 1 },
+        "windowSeconds": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

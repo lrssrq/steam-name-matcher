@@ -1,0 +1,113 @@
+name: steam-name-matcher
+
+x-python-environment: &python-environment
+  DATABASE: /data/steam_names.db
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  CHUNK_SIZE: ${CHUNK_SIZE:-1000}
+  MAX_BATCH_ITEMS: ${MAX_BATCH_ITEMS:-100}
+  MAX_QUERY_LENGTH: ${MAX_QUERY_LENGTH:-200}
+  MAX_CANDIDATES: ${MAX_CANDIDATES:-10}
+  DEFAULT_CANDIDATE_LIMIT: ${DEFAULT_CANDIDATE_LIMIT:-10}
+  INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env (use openssl rand -hex 32)}
+  STEAM_API_KEY: ${STEAM_API_KEY:-}
+  USE_PROXY: ${USE_PROXY:-false}
+  HTTP_PROXY: ${HTTP_PROXY:-}
+  STEAM_TIMEOUT_SECONDS: ${STEAM_TIMEOUT_SECONDS:-15}
+  STEAM_RETRIES: ${STEAM_RETRIES:-2}
+  STEAM_RETRY_BACKOFF_SECONDS: ${STEAM_RETRY_BACKOFF_SECONDS:-1}
+  SYNC_INTERVAL_SECONDS: ${SYNC_INTERVAL_SECONDS:-15}
+  RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-604800}
+
+x-python-service: &python-service
+  build:
+    context: ./backend
+  image: steam-name-matcher-backend:local
+  restart: unless-stopped
+  volumes:
+    - catalog-data:/data
+
+services:
+  # The ONLY writer and sync process. It owns migrations, bootstrap, gap
+  # backfill, full-name reconciliation, and scheduled PICS updates.
+  worker:
+    <<: *python-service
+    command: ["python", "-u", "worker.py"]
+    environment: *python-environment
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import db; ok, reason = db.readiness(); print(reason); raise SystemExit(0 if ok else 1)"
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    stop_grace_period: 30s
+
+  # Internal-only Flask API. There is deliberately no `ports:` entry, so the
+  # Python service is reachable only on the Compose network.
+  api:
+    <<: *python-service
+    command: ["sh", "start.sh"]
+    environment: *python-environment
+    expose:
+      - "5000"
+    depends_on:
+      worker:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/ready', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    stop_grace_period: 20s
+
+  # Public Next.js web tier. The host port is loopback-only: put the HTTPS
+  # reverse proxy from deploy/nginx in front of it. It waits for the API's
+  # /ready healthcheck, so users do not reach the UI before catalog bootstrap.
+  web:
+    build:
+      context: ./frontend
+    image: steam-name-matcher-web:local
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://api:5000
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?Set TURNSTILE_SITE_KEY in .env}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:?Set TURNSTILE_SECRET_KEY in .env}
+      TURNSTILE_EXPECTED_HOSTNAME: ${TURNSTILE_EXPECTED_HOSTNAME:?Set TURNSTILE_EXPECTED_HOSTNAME in .env}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env (use openssl rand -hex 32)}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-30}
+      RATE_LIMIT_QUERIES: ${RATE_LIMIT_QUERIES:-120}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      RATE_LIMIT_VERIFY: ${RATE_LIMIT_VERIFY:-10}
+      TRUST_PROXY: "true"
+      CLIENT_IP_HEADER: "x-real-ip"
+      MAX_LINES: ${MAX_LINES:-100}
+      MAX_LINE_LENGTH: ${MAX_LINE_LENGTH:-200}
+      MAX_CANDIDATES: ${MAX_CANDIDATES:-10}
+      SEARCH_BATCH_SIZE: ${SEARCH_BATCH_SIZE:-25}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/session').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+volumes:
+  catalog-data:

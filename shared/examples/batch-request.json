@@ -1,0 +1,8 @@
+{
+  "items": [
+    { "id": "line-a", "query": "Portal 2 15r", "stripPrices": true },
+    { "id": "line-b", "query": "Portal 2 15r", "stripPrices": true },
+    { "id": "line-c", "query": "Hades", "stripPrices": true },
+    { "id": "line-d", "query": "Portal 2 15r", "stripPrices": false }
+  ]
+}

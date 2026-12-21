@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "rate_limited",
+    "message": "查询次数已达上限，请在 12 秒后重试。",
+    "retryable": true,
+    "retryAfterSeconds": 12
+  }
+}

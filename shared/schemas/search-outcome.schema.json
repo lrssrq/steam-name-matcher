@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "search-outcome.schema.json",
+  "title": "SearchOutcome",
+  "description": "后端统一计算的单条匹配结果。公开批量接口会为它附加行标识 id、ok，以及可能出现的 error。",
+  "type": "object",
+  "required": [
+    "original_query",
+    "query_used",
+    "price",
+    "strip_prices",
+    "match_type",
+    "match_basis",
+    "review_required",
+    "candidates"
+  ],
+  "properties": {
+    "original_query": { "type": "string" },
+    "query_used": { "type": "string" },
+    "price": { "type": ["string", "null"] },
+    "strip_prices": { "type": "boolean" },
+    "match_type": {
+      "type": "string",
+      "enum": ["exact", "exact_ambiguous", "fuzzy", "none"]
+    },
+    "match_basis": {
+      "type": "string",
+      "enum": [
+        "exact_name",
+        "exact_localized",
+        "fuzzy_name",
+        "fuzzy_localized",
+        "none"
+      ]
+    },
+    "review_required": { "type": "boolean" },
+    "exact_match_count": { "type": "integer", "minimum": 0 },
+    "candidates": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/candidate" }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "candidate": {
+      "type": "object",
+      "required": [
+        "app_id",
+        "name",
+        "localized",
+        "score",
+        "match",
+        "match_basis",
+        "matched_language"
+      ],
+      "properties": {
+        "app_id": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "localized": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "score": { "type": "number" },
+        "match": { "type": "string", "enum": ["exact", "fuzzy"] },
+        "match_basis": {
+          "type": "string",
+          "enum": [
+            "exact_name",
+            "exact_localized",
+            "fuzzy_name",
+            "fuzzy_localized"
+          ]
+        },
+        "matched_language": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    }
+  }
+}

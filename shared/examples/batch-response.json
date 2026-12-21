@@ -1,0 +1,101 @@
+{
+  "results": [
+    {
+      "id": "line-a",
+      "ok": true,
+      "original_query": "Portal 2 15r",
+      "query_used": "Portal 2",
+      "price": "15r",
+      "strip_prices": true,
+      "match_type": "exact",
+      "match_basis": "exact_name",
+      "review_required": false,
+      "exact_match_count": 1,
+      "candidates": [
+        {
+          "app_id": 620,
+          "name": "Portal 2",
+          "localized": { "english": "Portal 2", "schinese": "传送门2" },
+          "score": 100,
+          "match": "exact",
+          "match_basis": "exact_name",
+          "matched_language": null
+        }
+      ]
+    },
+    {
+      "id": "line-b",
+      "ok": true,
+      "original_query": "Portal 2 15r",
+      "query_used": "Portal 2",
+      "price": "15r",
+      "strip_prices": true,
+      "match_type": "exact",
+      "match_basis": "exact_name",
+      "review_required": false,
+      "exact_match_count": 1,
+      "candidates": [
+        {
+          "app_id": 620,
+          "name": "Portal 2",
+          "localized": { "english": "Portal 2", "schinese": "传送门2" },
+          "score": 100,
+          "match": "exact",
+          "match_basis": "exact_name",
+          "matched_language": null
+        }
+      ]
+    },
+    {
+      "id": "line-c",
+      "ok": true,
+      "original_query": "Hades",
+      "query_used": "Hades",
+      "price": null,
+      "strip_prices": true,
+      "match_type": "exact_ambiguous",
+      "match_basis": "exact_name",
+      "review_required": true,
+      "exact_match_count": 2,
+      "candidates": [
+        {
+          "app_id": 1100,
+          "name": "Hades",
+          "localized": { "english": "Hades", "schinese": "哈迪斯" },
+          "score": 100,
+          "match": "exact",
+          "match_basis": "exact_name",
+          "matched_language": null
+        },
+        {
+          "app_id": 1101,
+          "name": "Hades",
+          "localized": { "english": "Hades", "schinese": "哈迪斯" },
+          "score": 100,
+          "match": "exact",
+          "match_basis": "exact_name",
+          "matched_language": null
+        }
+      ]
+    },
+    {
+      "id": "line-d",
+      "ok": false,
+      "error": {
+        "code": "rate_limited",
+        "message": "查询次数已达上限，请 12 秒后重试。",
+        "retryable": true,
+        "retryAfterSeconds": 12
+      }
+    }
+  ],
+  "meta": {
+    "requestedLines": 4,
+    "uniqueQueries": 3,
+    "rateLimit": {
+      "limit": 120,
+      "remaining": 117,
+      "resetAt": "2026-12-21T09:30:00.000Z"
+    }
+  }
+}

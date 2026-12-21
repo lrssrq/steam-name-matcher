@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "search-batch-request.schema.json",
+  "title": "SearchBatchRequest",
+  "description": "公开 POST /api/search/batch 的请求体。id 是调用方的稳定行标识；query 保留原文，是否去价格由 stripPrices 控制。",
+  "type": "object",
+  "required": ["items"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "required": ["id", "query", "stripPrices"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "query": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "stripPrices": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

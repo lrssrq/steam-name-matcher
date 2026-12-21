@@ -1,0 +1,252 @@
+openapi: 3.1.0
+info:
+  title: Steam Name Matcher Unified API
+  version: 1.0.0
+  description: |
+    统一的接口契约：浏览器只调用 Next.js 的公开 `/api/*` 路由；Next.js 用
+    `INTERNAL_API_TOKEN` 在 Compose 内网调用 Flask 的 `/search*`。Python 端口
+    不发布到宿主机或公网。匹配类型、实际查询名、识别价格、匹配依据和排序都由
+    Python 统一计算；Next.js 只负责验证、去重、限流和按行 id 分发结果。
+
+    Match policy:
+    1. 原名或本地化名的完整精确命中永远优先；`Portal 2`、`Cyberpunk 2077` 等
+       标题中的数字不会被当作价格移除。
+    2. 仅当没有完整精确命中且 `stripPrices=true` 时，才尝试去掉末尾一段价格。
+       去价后的精确命中优先于原文模糊命中；关闭开关则始终用原文查询。
+    3. `exact` 仅在唯一精确命中时为绿；`exact_ambiguous` 和所有 `fuzzy` 均为
+       黄色待复查。`none` 为未匹配。数据库故障返回 503，不伪装成未匹配。
+security:
+  - SessionCookie: []
+paths:
+  /api/session:
+    get:
+      tags: [Public]
+      summary: 获取公开运行时配置和当前会话状态
+      security: []
+      responses:
+        '200':
+          description: 不包含任何服务端密钥；配置缺失时 configured=false。
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/session.schema.json'
+  /api/verify:
+    post:
+      tags: [Public]
+      summary: 验证 Turnstile token 并签发短期会话 Cookie
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string, minLength: 1, maxLength: 2048 }
+      responses:
+        '200':
+          description: 验证通过，响应设置 HttpOnly + Secure + SameSite=strict 的 sn-session。
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { const: true }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '403': { $ref: '#/components/responses/VerificationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/VerificationUnavailable' }
+        '503': { $ref: '#/components/responses/SearchUnavailable' }
+  /api/search/batch:
+    post:
+      tags: [Public]
+      summary: 批量搜索；相同条件只实际查询一次，按行 id 返回
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/search-batch-request.schema.json'
+      responses:
+        '200':
+          description: 每个输入 id 都有一条 ok=true 或 ok=false 的结果；顺序与输入一致。
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/search-batch-response.schema.json'
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '403': { $ref: '#/components/responses/VerificationRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/SearchUnavailable' }
+  /api/search:
+    get:
+      tags: [Public]
+      summary: 保留的单行搜索路径
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, maxLength: 200 } }
+        - { name: strip_prices, in: query, schema: { type: boolean, default: false } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 10, default: 10 } }
+        - { name: lang, in: query, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,32}$' } }
+      responses:
+        '200':
+          description: 统一的单行匹配结果，同时保留 results/count 兼容别名。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchPayload' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '403': { $ref: '#/components/responses/VerificationRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/SearchUnavailable' }
+  /search:
+    get:
+      tags: [Internal]
+      summary: 内部单行搜索（仅 Compose 网络）
+      security: [{ InternalBearer: [] }]
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+        - { name: strip_prices, in: query, schema: { type: boolean, default: false } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 20, default: 10 } }
+        - { name: lang, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 单行匹配结果。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchPayload' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/UnauthorizedInternal' }
+        '503': { $ref: '#/components/responses/SearchUnavailable' }
+  /search/batch:
+    post:
+      tags: [Internal]
+      summary: 内部批量搜索（仅 Compose 网络）
+      security: [{ InternalBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/search-batch-request.schema.json'
+      responses:
+        '200':
+          description: 每个输入 id 一条结果，另含 unique_queries。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InternalBatchResponse' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/UnauthorizedInternal' }
+        '503': { $ref: '#/components/responses/SearchUnavailable' }
+  /ready:
+    get:
+      tags: [Internal]
+      summary: 内部就绪探针；worker 完成迁移和初始化前返回 503 not_ready
+      security: []
+      responses:
+        '200':
+          description: worker 已声明目录就绪。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Readiness' }
+        '503': { $ref: '#/components/responses/SearchUnavailable' }
+  /health:
+    get:
+      tags: [Internal]
+      summary: 进程存活探针（不表示目录已就绪）
+      security: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { const: ok }
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: sn-session
+      description: Turnstile 通过后由 /api/verify 签发的短期 HMAC 会话。
+    InternalBearer:
+      type: http
+      scheme: bearer
+      description: 与 INTERNAL_API_TOKEN 对应的 Bearer token；Python 端口仅 Compose 内网可达。
+  schemas:
+    SearchOutcome:
+      $ref: './schemas/search-outcome.schema.json'
+    SearchPayload:
+      allOf:
+        - $ref: './schemas/search-outcome.schema.json'
+        - type: object
+          properties:
+            count: { type: integer, minimum: 0 }
+            results:
+              type: array
+              items:
+                $ref: './schemas/search-outcome.schema.json#/$defs/candidate'
+    InternalBatchResponse:
+      type: object
+      required: [results, unique_queries]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: './schemas/search-batch-response.schema.json#/$defs/batchResult'
+        unique_queries: { type: integer, minimum: 1 }
+    Readiness:
+      type: object
+      required: [status]
+      properties:
+        status: { const: ready }
+        last_sync_success_at: { type: [string, 'null'] }
+        last_sync_result: { type: [string, 'null'] }
+  responses:
+    InvalidRequest:
+      description: 请求格式或字段无效。
+      content:
+        application/json:
+          schema: { $ref: './schemas/error.schema.json' }
+    VerificationRequired:
+      description: 缺少或过期的会话；浏览器需重新完成 Turnstile。
+      content:
+        application/json:
+          schema: { $ref: './schemas/error.schema.json' }
+    VerificationFailed:
+      description: Turnstile 验证失败，包括域名与 TURNSTILE_EXPECTED_HOSTNAME 不匹配。
+      content:
+        application/json:
+          schema: { $ref: './schemas/error.schema.json' }
+    VerificationUnavailable:
+      description: 无法连接 Cloudflare siteverify。
+      content:
+        application/json:
+          schema: { $ref: './schemas/error.schema.json' }
+    RateLimited:
+      description: 按来源、按实际唯一查询量计费后超过窗口上限；保留已完成选择和结果。
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
+        X-RateLimit-Limit:
+          schema: { type: integer }
+        X-RateLimit-Remaining:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: './schemas/error.schema.json' }
+    UnauthorizedInternal:
+      description: 缺少或错误的内部服务 token。
+      content:
+        application/json:
+          schema: { $ref: './schemas/error.schema.json' }
+    SearchUnavailable:
+      description: 配置缺失、目录未就绪、数据库查询失败或搜索服务不可用；与“未匹配”严格区分。
+      content:
+        application/json:
+          schema: { $ref: './schemas/error.schema.json' }

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import os
 import re
 import sqlite3
 
@@ -341,3 +342,13 @@ def create_app() -> Flask:
 
 
 app = create_app()
+
+
+if __name__ == "__main__":
+    # Local development convenience only. Production uses gunicorn via
+    # start.sh and still never runs migrations or a sync scheduler here.
+    app.run(
+        host="127.0.0.1",
+        port=int(os.environ.get("PORT", "5000")),
+        debug=False,
+    )

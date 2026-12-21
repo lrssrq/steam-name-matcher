@@ -12,6 +12,10 @@ Usage:
 """
 from __future__ import annotations
 
+import gevent.monkey
+
+gevent.monkey.patch_all()
+
 import argparse
 import json
 import logging

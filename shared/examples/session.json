@@ -1,0 +1,15 @@
+{
+  "configured": true,
+  "verified": true,
+  "siteKey": "0x4AAAAAA-example-site-key",
+  "limits": {
+    "maxLines": 100,
+    "maxLineLength": 200,
+    "maxCandidates": 10,
+    "batchSize": 25
+  },
+  "rateLimit": {
+    "queries": 120,
+    "windowSeconds": 60
+  }
+}
