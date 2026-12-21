@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 95 passed（详见下方命令与覆盖） |
+| 后端 `pytest` | 107 passed（详见下方命令与覆盖） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
@@ -60,7 +60,9 @@ Set-Location ..
   `PRODUCT_INFO_BATCH_SIZE` 拆批；空产品响应/仅明确不可用应用的初始化不会
   就绪，恢复响应后可续跑；空返回或部分返回未解释缺失时 `change_number` 不推进，
   重试只请求缺失 ID；明确不可用（返回空名称）不阻塞游标并记录
-  `last_sync_unavailable_ids` 与计数。
+  `last_sync_unavailable_ids` 与计数；`force_full_update` /
+  `force_full_app_update` 触发全量刷新和名称核对，成功后才推进编号；持续缺失
+  的 ID 在阈值后进入 `pending_products` 队列，由 `retry_pending_products()` 排空。
 - `tests/test_worker.py`：在独立子进程启动真实 `worker.main()`（只替换联网的
   scheduler 调用），验证 worker 自身的日志/入口不会出现未定义名称、bootstrap
   与一个同步循环能完成，并检查 `service_ready=1`；另验证空目录即使
@@ -68,7 +70,8 @@ Set-Location ..
   `worker.py` 缺少 `logger` 定义问题。
 - `tests/test_steam_utils.py`：单次 PICS 产品信息请求按配置拆批、超时参数透传、
   外部 persistent client 不被错误断开，以及“响应中明确返回但无可用名称”与
-  “响应完全遗漏的 ID”被区分。
+  “响应完全遗漏的 ID”被区分；应用列表分页校验响应结构、游标严格递增和重复页；
+  原始 PICS 请求保留 `unknown_appids`；强制更新标志被保留到 scheduler。
 - `tests/test_contract.py`：5 个共享样例通过对应 JSON Schema；OpenAPI 公共/内部
   路由与认证声明；真实 Flask 单行/批量响应通过共享 Schema。
 - `tests/test_deploy_config.py`：仅 3 个服务；只有 web 发布 loopback 端口；api 无

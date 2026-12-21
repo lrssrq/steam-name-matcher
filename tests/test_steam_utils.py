@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
+from steam.client import SteamClient
+
 import config
 import steam_utils
 
@@ -70,3 +75,188 @@ def test_product_info_distinguishes_explicitly_unavailable_from_omitted_ids():
     assert result[400]["name"] == ""
     assert result[400]["names"] == {}
     assert 620 not in result
+
+
+class FakeListResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+def _app_page(page):
+    return {"response": page}
+
+
+def test_app_list_paginates_with_strict_forward_cursor(monkeypatch):
+    pages = [
+        _app_page(
+            {
+                "apps": [{"appid": 10}, {"appid": 20}],
+                "have_more_results": True,
+                "last_appid": 20,
+            }
+        ),
+        _app_page({"apps": [{"appid": 30}], "have_more_results": False}),
+    ]
+    cursors = []
+
+    def fake_get(url, params, timeout, proxies):
+        cursors.append(params["last_appid"])
+        return FakeListResponse(pages.pop(0))
+
+    monkeypatch.setattr(steam_utils.requests, "get", fake_get)
+
+    assert steam_utils.get_app_list() == [10, 20, 30]
+    assert cursors == [0, 20]
+
+
+def test_app_list_rejects_non_advancing_or_repeated_cursor(monkeypatch):
+    pages = [
+        _app_page(
+            {
+                "apps": [{"appid": 10}],
+                "have_more_results": True,
+                "last_appid": 10,
+            }
+        ),
+        _app_page(
+            {
+                "apps": [{"appid": 20}],
+                "have_more_results": True,
+                "last_appid": 10,
+            }
+        ),
+    ]
+    calls = {"count": 0}
+
+    def fake_get(url, params, timeout, proxies):
+        calls["count"] += 1
+        return FakeListResponse(pages.pop(0))
+
+    monkeypatch.setattr(steam_utils.requests, "get", fake_get)
+
+    with pytest.raises(steam_utils.SteamRequestError, match="cursor did not advance"):
+        steam_utils.get_app_list()
+    assert calls["count"] == 2
+
+
+def test_app_list_rejects_empty_response_page_instead_of_returning_partial_list(
+    monkeypatch,
+):
+    pages = [
+        _app_page(
+            {
+                "apps": [{"appid": 10}],
+                "have_more_results": True,
+                "last_appid": 20,
+            }
+        ),
+        _app_page({}),
+    ]
+
+    monkeypatch.setattr(
+        steam_utils.requests,
+        "get",
+        lambda url, params, timeout, proxies: FakeListResponse(pages.pop(0)),
+    )
+
+    with pytest.raises(steam_utils.SteamRequestError, match="missing the apps list"):
+        steam_utils.get_app_list()
+
+
+def test_app_list_rejects_repeated_page_even_if_cursor_increases(monkeypatch):
+    repeated_apps = [{"appid": 10}, {"appid": 20}]
+    pages = [
+        _app_page(
+            {
+                "apps": repeated_apps,
+                "have_more_results": True,
+                "last_appid": 20,
+            }
+        ),
+        _app_page(
+            {
+                "apps": repeated_apps,
+                "have_more_results": True,
+                "last_appid": 30,
+            }
+        ),
+    ]
+    calls = {"count": 0}
+
+    def fake_get(url, params, timeout, proxies):
+        calls["count"] += 1
+        return FakeListResponse(pages.pop(0))
+
+    monkeypatch.setattr(steam_utils.requests, "get", fake_get)
+
+    with pytest.raises(steam_utils.SteamRequestError, match="repeated page"):
+        steam_utils.get_app_list()
+    assert calls["count"] == 2
+
+
+def test_get_changes_since_preserves_force_full_update_flags(monkeypatch):
+    body = SimpleNamespace(
+        current_change_number=101,
+        app_changes=[SimpleNamespace(appid=400)],
+        package_changes=[],
+        force_full_update=True,
+        force_full_app_update=True,
+    )
+    monkeypatch.setattr(
+        steam_utils, "_pics_get_changes_since", lambda *a, **k: body
+    )
+
+    result = steam_utils.get_changes_since(100, client=object())
+
+    assert result["force_full_update"] is True
+    assert result["force_full_app_update"] is True
+    assert result["current_change_number"] == 101
+
+
+def test_raw_pics_product_info_preserves_unknown_appids():
+    class RawUnknownClient(SteamClient):
+        def get_access_tokens(self, app_ids=[], package_ids=[]):
+            return None
+
+        def send_job(self, message):
+            return 7
+
+        def wait_event(self, job_id, timeout=None, raises=False):
+            body = SimpleNamespace(
+                apps=[
+                    SimpleNamespace(
+                        appid=400,
+                        buffer=(
+                            b'"appinfo"\n{\n\t"common"\n\t{\n'
+                            b'\t\t"name"\t"Portal 2"\n\t}\n}\n\x00'
+                        ),
+                        missing_token=False,
+                    )
+                ],
+                unknown_appids=[620],
+                response_pending=False,
+            )
+            return [SimpleNamespace(body=body)]
+
+    result = steam_utils.get_product_info([400, 620], client=RawUnknownClient())
+
+    assert result[400]["name"] == "Portal 2"
+    assert result[620]["unavailable"] is True
+    assert result[620]["reason"] == "unknown_appid"
+
+
+def test_high_level_unknown_appids_are_also_treated_as_explicitly_unavailable():
+    class UnknownClient:
+        def get_product_info(self, apps, timeout):
+            return {"apps": {}, "unknown_appids": [620]}
+
+    result = steam_utils.get_product_info([620], client=UnknownClient())
+
+    assert result[620]["unavailable"] is True
+    assert result[620]["reason"] == "unknown_appid"

@@ -32,9 +32,15 @@ _client = None
 class IncompleteProductResponse(SteamRequestError):
     """Steam's response omitted requested app IDs after all retries."""
 
-    def __init__(self, requested_ids: list[int], missing_ids: list[int]):
+    def __init__(
+        self,
+        requested_ids: list[int],
+        missing_ids: list[int],
+        partial_results: dict | None = None,
+    ):
         self.requested_ids = list(requested_ids)
         self.missing_ids = list(missing_ids)
+        self.partial_results = dict(partial_results or {})
         preview = ", ".join(str(app_id) for app_id in self.missing_ids[:20])
         if len(self.missing_ids) > 20:
             preview += ", ..."
@@ -212,7 +218,7 @@ def _fetch_complete_chunk(
             if delay > 0:
                 time.sleep(delay)
 
-    raise IncompleteProductResponse(requested, pending)
+    raise IncompleteProductResponse(requested, pending, merged)
 
 
 def _load_with_retry(
@@ -429,14 +435,51 @@ def reconcile_catalog(
         raise
 
 
+def _perform_force_refresh(
+    client: Any = None,
+    *,
+    product_loader: Callable[[list[int], Any], dict] | None = None,
+    app_list_loader: Callable[[], Iterable[int]] | None = None,
+    retries: int | None = None,
+) -> dict[str, Any]:
+    """Refresh the whole app list (when a real/injected list is available) and
+    re-fetch every existing app name.  Only a successful return lets the caller
+    advance the change window."""
+    init_result = None
+    # With an injected fake client and no app-list loader, avoid making a real
+    # REST call; the full existing-catalog name refresh still runs below.
+    if client is None or app_list_loader is not None:
+        init_result = initialize_catalog(
+            client=client,
+            app_list_loader=app_list_loader,
+            product_loader=product_loader,
+            retries=retries,
+        )
+    reconcile_result = reconcile_catalog(
+        client=client,
+        product_loader=product_loader,
+        force=True,
+        retries=retries,
+    )
+    return {"init": init_result, "reconcile": reconcile_result}
+
+
 def check_changelist(
     client: Any = None,
     *,
     changes_loader: Callable[[int, Any], dict] | None = None,
     product_loader: Callable[[list[int], Any], dict] | None = None,
+    app_list_loader: Callable[[], Iterable[int]] | None = None,
     retries: int | None = None,
 ) -> dict[str, Any]:
-    """Apply one PICS change window and advance state only after every chunk."""
+    """Apply one PICS change window and advance state only after every chunk.
+
+    ``force_full_update``/``force_full_app_update`` trigger a full app-list
+    refresh and name reconciliation before the change number moves.  Unexplained
+    missing products are retried in-call and parked in the durable
+    ``pending_products`` queue after repeated failures so one bad ID cannot
+    block every future update; ``retry_pending_products`` drains that queue.
+    """
     db.set_state("last_sync_attempt_at", _now_iso())
 
     try:
@@ -456,6 +499,7 @@ def check_changelist(
             db.set_state("last_sync_result", "baseline")
             db.set_state("last_sync_error", "")
             db.set_state("last_sync_unavailable_ids", "")
+            db.set_state("last_sync_parked_ids", "")
             return {
                 "status": "baseline",
                 "previous": None,
@@ -483,32 +527,76 @@ def check_changelist(
             raise SteamRequestError(
                 f"PICS change number moved backwards: {previous} -> {target}"
             )
+        force_full_update = bool(changes.get("force_full_update", False))
+        force_full_app_update = bool(changes.get("force_full_app_update", False))
+        force_full = force_full_update or force_full_app_update
         apps = list(dict.fromkeys(int(app_id) for app_id in changes.get("apps", [])))
-        if not apps:
+        if not apps and not force_full:
             if target != previous:
                 db.set_state("change_number", str(target))
             db.set_state("last_sync_success_at", _now_iso())
             db.set_state("last_sync_result", "no_changes")
             db.set_state("last_sync_error", "")
             db.set_state("last_sync_unavailable_ids", "")
+            db.set_state("last_sync_parked_ids", "")
             return {
                 "status": "no_changes",
                 "previous": previous,
                 "advanced_to": target,
                 "apps": 0,
                 "written": 0,
+                "full_refresh": False,
             }
+
+        full_refresh_result = None
+        if force_full:
+            logger.info(
+                "PICS requested full refresh: force_full_update=%s "
+                "force_full_app_update=%s, target=%s",
+                force_full_update,
+                force_full_app_update,
+                target,
+            )
+            full_refresh_result = _perform_force_refresh(
+                client=client,
+                product_loader=product_loader,
+                app_list_loader=app_list_loader,
+                retries=retries,
+            )
 
         written = 0
         unavailable_ids: list[int] = []
+        parked_ids: list[int] = []
         for start in range(0, len(apps), config.CHUNK_SIZE):
             chunk = apps[start : start + config.CHUNK_SIZE]
-            results = _fetch_complete_chunk(
-                chunk,
-                client=client,
-                product_loader=product_loader,
-                retries=retries,
-            )
+            try:
+                results = _fetch_complete_chunk(
+                    chunk,
+                    client=client,
+                    product_loader=product_loader,
+                    retries=retries,
+                )
+            except IncompleteProductResponse as exc:
+                attempts = db.record_pending_products(
+                    exc.missing_ids,
+                    change_number=target,
+                    error=str(exc),
+                )
+                max_attempts = max(attempts.values()) if attempts else 0
+                if max_attempts < config.PENDING_PRODUCT_PARK_AFTER:
+                    raise
+                parked_ids.extend(exc.missing_ids)
+                results = dict(exc.partial_results)
+                logger.warning(
+                    "Parked %d unresolved app IDs after %d attempts in durable "
+                    "pending_products queue: %s",
+                    len(exc.missing_ids),
+                    max_attempts,
+                    _ids_preview(exc.missing_ids),
+                )
+            # IDs successfully resolved by this chunk (including explicit
+            # unavailable/unknown markers) no longer need compensation.
+            db.clear_pending_products(results.keys())
             unavailable_ids.extend(
                 app_id
                 for app_id in chunk
@@ -534,14 +622,20 @@ def check_changelist(
             "last_sync_unavailable_ids",
             ",".join(str(app_id) for app_id in unavailable_ids[:200]),
         )
+        db.set_state(
+            "last_sync_parked_ids",
+            ",".join(str(app_id) for app_id in parked_ids[:200]),
+        )
         logger.info(
             "PICS update complete: change %d -> %d, apps=%d, written=%d, "
-            "explicitly_unavailable=%d",
+            "explicitly_unavailable=%d, parked=%d, full_refresh=%s",
             previous,
             target,
             len(apps),
             written,
             len(unavailable_ids),
+            len(parked_ids),
+            bool(force_full),
         )
         return {
             "status": "updated",
@@ -551,6 +645,12 @@ def check_changelist(
             "written": written,
             "unavailable": len(unavailable_ids),
             "unavailable_ids": unavailable_ids[:20],
+            "parked": len(parked_ids),
+            "parked_ids": parked_ids[:20],
+            "full_refresh": bool(force_full),
+            "force_full_update": force_full_update,
+            "force_full_app_update": force_full_app_update,
+            "full_refresh_result": full_refresh_result,
         }
     except Exception as exc:
         db.set_state(
@@ -558,3 +658,70 @@ def check_changelist(
             f"{_now_iso()} {type(exc).__name__}: {str(exc)[:400]}",
         )
         raise
+
+
+def retry_pending_products(
+    client: Any = None,
+    *,
+    product_loader: Callable[[list[int], Any], dict] | None = None,
+    retries: int | None = None,
+) -> dict[str, Any]:
+    """Drain a chunk of the durable compensation queue.
+
+    Missing IDs remain queued if Steam still omits them; resolved or explicitly
+    unavailable IDs are written/logged and removed.  This runs every worker
+    cycle after normal changelist processing.
+    """
+    pending_ids = db.get_pending_product_ids(config.CHUNK_SIZE)
+    if not pending_ids:
+        return {"status": "idle", "checked": 0, "written": 0, "remaining": 0}
+
+    change_raw = db.get_state("change_number")
+    try:
+        change_number = int(change_raw) if change_raw is not None else None
+    except ValueError:
+        change_number = None
+    checked = 0
+    written = 0
+    still_missing = 0
+    for start in range(0, len(pending_ids), config.CHUNK_SIZE):
+        chunk = pending_ids[start : start + config.CHUNK_SIZE]
+        try:
+            results = _fetch_complete_chunk(
+                chunk,
+                client=client,
+                product_loader=product_loader,
+                retries=retries,
+            )
+        except IncompleteProductResponse as exc:
+            db.record_pending_products(exc.missing_ids, error=str(exc))
+            still_missing += len(exc.missing_ids)
+            if exc.partial_results:
+                written += _write_products(
+                    exc.partial_results, change_number=change_number
+                )
+                db.clear_pending_products(exc.partial_results.keys())
+                checked += len(exc.partial_results)
+            logger.warning(
+                "Pending product retry still missing %d app IDs: %s",
+                len(exc.missing_ids),
+                _ids_preview(exc.missing_ids),
+            )
+            continue
+        written += _write_products(results, change_number=change_number)
+        db.clear_pending_products(results.keys())
+        checked += len(chunk)
+        logger.info(
+            "Pending product retry resolved %d app IDs (written=%d)",
+            len(chunk),
+            written,
+        )
+
+    remaining = db.count_pending_products()
+    return {
+        "status": "complete" if remaining == 0 else "partial",
+        "checked": checked,
+        "written": written,
+        "remaining": remaining,
+        "still_missing": still_missing,
+    }

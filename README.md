@@ -248,6 +248,9 @@ INTERNAL_API_TOKEN=第二条随机串
   `STEAM_TIMEOUT_SECONDS=30`：PICS 产品信息请求会按 100 个 App 拆分，避免一次
   请求 1000 个 App 超时；`CHUNK_SIZE` 只决定外层进度/提交粒度（内部仍会拆分），
   即使旧 `.env` 保留 `1000` 也能工作，但建议改为 `200` 以获得更细的续跑粒度。
+- `PENDING_PRODUCT_PARK_AFTER=3`：无法解释的缺失 AppID 先重试，连续多次仍缺失
+  时进入持久化补偿队列 `pending_products` 并允许游标继续；worker 每轮继续重试
+  队列。Steam 明确返回的 `unknown_appids` 会直接按不可用记录，不阻塞同步。
 - 其余限制默认值见 [`.env.example`](.env.example)；`RATE_LIMIT_QUERIES` 是
   “实际唯一查询数”，不是行数，应不小于 `SEARCH_BATCH_SIZE`。**不要提交 `.env`。**
 

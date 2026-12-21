@@ -161,6 +161,17 @@ def main() -> None:
                 "Scheduled reconciliation failed; it will resume from reconcile_cursor"
             )
 
+        try:
+            pending_result = scheduler.retry_pending_products()
+            if pending_result.get("status") != "idle":
+                logger.info("Pending product compensation result: %s", pending_result)
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            logger.exception(
+                "Pending product compensation failed; queue retained for retry"
+            )
+
         time.sleep(config.SYNC_INTERVAL_SECONDS)
 
 

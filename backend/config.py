@@ -47,6 +47,10 @@ USE_PROXY = os.getenv("USE_PROXY", "false").lower() not in ("false", "0", "no", 
 STEAM_TIMEOUT = _float_env("STEAM_TIMEOUT_SECONDS", 30.0, 1.0, 120.0)
 STEAM_RETRIES = _int_env("STEAM_RETRIES", 2, 0, 10)
 STEAM_RETRY_BACKOFF_SECONDS = _float_env("STEAM_RETRY_BACKOFF_SECONDS", 1.0, 0.0, 60.0)
+# After this many attempts for the same unexplained missing AppID, keep it in
+# the durable pending_products queue and let the sync cursor move; the worker
+# retries the queue on subsequent cycles.
+PENDING_PRODUCT_PARK_AFTER = _int_env("PENDING_PRODUCT_PARK_AFTER", 3, 1, 100)
 SYNC_INTERVAL_SECONDS = _float_env("SYNC_INTERVAL_SECONDS", 15.0, 1.0, 3600.0)
 RECONCILE_INTERVAL_SECONDS = _int_env(
     "RECONCILE_INTERVAL_SECONDS", 7 * 24 * 3600, 3600, 90 * 24 * 3600

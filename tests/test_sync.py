@@ -595,3 +595,146 @@ def test_changelist_explicitly_unavailable_apps_advance_with_trace(empty_catalog
     # with an empty name.
     assert db.get_app_by_id(400)["name"] == "Old 400"
     assert db.get_app_by_id(620)["name"] == "New 620"
+
+
+@pytest.mark.parametrize("flag", ["force_full_update", "force_full_app_update"])
+def test_changelist_force_full_flags_refresh_catalog_before_advancing(
+    empty_catalog, flag
+):
+    db.upsert_apps(
+        [(400, "Old 400", {"english": "Old 400"})], change_number=100
+    )
+    db.set_state("change_number", "100")
+
+    def changes_loader(change_number, client):
+        return {"apps": [], "current_change_number": 101, flag: True}
+
+    result = scheduler.check_changelist(
+        client=FakeClient(),
+        changes_loader=changes_loader,
+        product_loader=lambda app_ids, client: _products(app_ids, label="Forced"),
+        app_list_loader=lambda: [400, 620],
+        retries=0,
+    )
+
+    assert result["status"] == "updated"
+    assert result["full_refresh"] is True
+    assert result[flag] is True
+    assert result["full_refresh_result"]["init"]["status"] == "complete"
+    assert result["full_refresh_result"]["reconcile"]["status"] == "complete"
+    assert db.get_state("change_number") == "101"
+    assert db.get_app_by_id(400)["name"] == "Forced 400"
+    assert db.get_app_by_id(620)["name"] == "Forced 620"
+
+
+def test_changelist_force_full_refresh_failure_does_not_advance(empty_catalog):
+    db.upsert_apps(
+        [(400, "Old 400", {"english": "Old 400"})], change_number=100
+    )
+    db.set_state("change_number", "100")
+
+    def changes_loader(change_number, client):
+        return {
+            "apps": [],
+            "current_change_number": 101,
+            "force_full_update": True,
+        }
+
+    with pytest.raises(scheduler.IncompleteProductResponse):
+        scheduler.check_changelist(
+            client=FakeClient(),
+            changes_loader=changes_loader,
+            product_loader=lambda app_ids, client: {},
+            retries=0,
+        )
+
+    assert db.get_state("change_number") == "100"
+    assert db.get_state("last_sync_success_at") is None
+    assert "omitted" in (db.get_state("last_sync_error") or "")
+
+
+def test_changelist_parks_persistent_missing_ids_and_retry_queue_drains_them(
+    empty_catalog,
+):
+    empty_catalog.PENDING_PRODUCT_PARK_AFTER = 2
+    db.upsert_apps(
+        [
+            (400, "Old 400", {"english": "Old 400"}),
+            (620, "Old 620", {"english": "Old 620"}),
+        ],
+        change_number=100,
+    )
+    db.set_state("change_number", "100")
+
+    def changes_loader(change_number, client):
+        return {"apps": [400, 620], "current_change_number": 101}
+
+    def only_400(app_ids, client):
+        return {400: {"name": "Partial 400", "names": {"english": "Partial 400"}}}
+
+    # First unexplained omission: keep the old cursor, but persist the queue.
+    with pytest.raises(scheduler.IncompleteProductResponse):
+        scheduler.check_changelist(
+            client=FakeClient(),
+            changes_loader=changes_loader,
+            product_loader=only_400,
+            retries=0,
+        )
+    assert db.get_state("change_number") == "100"
+    assert db.get_pending_product_ids() == [620]
+
+    # The same omission again reaches the parking threshold: resolved work is
+    # written, the missing ID stays durable, and the cursor may move.
+    result = scheduler.check_changelist(
+        client=FakeClient(),
+        changes_loader=changes_loader,
+        product_loader=only_400,
+        retries=0,
+    )
+    assert result["status"] == "updated"
+    assert result["parked_ids"] == [620]
+    assert result["written"] == 1
+    assert db.get_state("change_number") == "101"
+    assert db.get_state("last_sync_parked_ids") == "620"
+    assert db.get_app_by_id(400)["name"] == "Partial 400"
+    assert db.get_app_by_id(620)["name"] == "Old 620"
+    assert db.get_pending_product_ids() == [620]
+
+    # Subsequent worker cycles drain the queue; once Steam returns the ID it is
+    # written and removed from the durable queue.
+    retry_result = scheduler.retry_pending_products(
+        client=FakeClient(),
+        product_loader=lambda app_ids, client: _products(app_ids, label="Recovered"),
+        retries=0,
+    )
+    assert retry_result == {
+        "status": "complete",
+        "checked": 1,
+        "written": 1,
+        "remaining": 0,
+        "still_missing": 0,
+    }
+    assert db.get_pending_product_ids() == []
+    assert db.get_app_by_id(620)["name"] == "Recovered 620"
+
+
+def test_successful_sync_clears_a_previous_pending_entry(empty_catalog):
+    db.upsert_apps(
+        [(400, "Old 400", {"english": "Old 400"})], change_number=100
+    )
+    db.set_state("change_number", "100")
+    db.record_pending_products([400], change_number=99, error="earlier omission")
+
+    result = scheduler.check_changelist(
+        client=FakeClient(),
+        changes_loader=lambda change_number, client: {
+            "apps": [400],
+            "current_change_number": 101,
+        },
+        product_loader=lambda app_ids, client: _products(app_ids, label="Fixed"),
+        retries=0,
+    )
+
+    assert result["status"] == "updated"
+    assert db.get_pending_product_ids() == []
+    assert db.get_app_by_id(400)["name"] == "Fixed 400"

@@ -139,6 +139,8 @@ state = {
     "last_sync_success_at": db.get_state("last_sync_success_at", conn),
     "last_sync_result": db.get_state("last_sync_result", conn),
     "last_sync_error": db.get_state("last_sync_error", conn),
+    "last_sync_unavailable_ids": db.get_state("last_sync_unavailable_ids", conn),
+    "last_sync_parked_ids": db.get_state("last_sync_parked_ids", conn),
     "last_reconcile_error": db.get_state("last_reconcile_error", conn),
 }
 print(json.dumps({
@@ -146,15 +148,17 @@ print(json.dumps({
     "apps": conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0],
     "localized_names": conn.execute("SELECT COUNT(*) FROM app_localized_names").fetchone()[0],
     "fts_rows": conn.execute("SELECT COUNT(*) FROM apps_fts").fetchone()[0],
+    "pending_products": conn.execute("SELECT COUNT(*) FROM pending_products").fetchone()[0],
     "state": state,
 }, ensure_ascii=False, indent=2))
 PY
 ```
 
-预期：`ready == [True, "ready"]`、`schema_version == "2"`、旧库的 `fts_version`
+预期：`ready == [True, "ready"]`、`schema_version == "3"`、旧库的 `fts_version`
 仍为 `"2"` 且行数相等（仅在格式变化或校验失败时重建）、应用数/本地化名称数
 与备份报告一致或随同步合理增长、`init_status == "complete"`、
-`reconcile_last_completed_at` 已写入、`last_sync_error` 为空。
+`reconcile_last_completed_at` 已写入、`last_sync_error` 为空（`pending_products`
+通常为 0；偶发异常响应的长期缺失补偿项会在后续循环重试并在此计数）。
 
 ### 用一条真实流程验收
 

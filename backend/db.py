@@ -19,7 +19,7 @@ import config
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 # Keep the old value until the indexed representation itself changes.  A
 # unified release that only adds an app_id index must not force a full FTS
 # rebuild on an existing database.
@@ -159,6 +159,15 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS state (
                 key   TEXT PRIMARY KEY,
                 value TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_products (
+                app_id        INTEGER PRIMARY KEY,
+                change_number INTEGER,
+                attempts      INTEGER NOT NULL DEFAULT 1,
+                first_seen    TEXT NOT NULL DEFAULT (datetime('now')),
+                last_attempt  TEXT NOT NULL DEFAULT (datetime('now')),
+                last_error    TEXT
             );
             """
         )
@@ -845,6 +854,112 @@ def get_app_ids_after(cursor: int, limit: int) -> list[int]:
                 (cursor, limit),
             ).fetchall()
         ]
+    finally:
+        conn.close()
+
+
+def record_pending_products(
+    app_ids: Iterable[int],
+    *,
+    change_number: int | None = None,
+    error: str | None = None,
+) -> dict[int, int]:
+    """Durably record IDs that Steam omitted after the immediate retry budget.
+
+    Returns the incremented attempt count for every recorded app ID.  This
+    lets the sync loop distinguish a first unexplained omission (keep the old
+    cursor) from a persistent one (park in the queue after a threshold so one
+    bad AppID cannot block all future updates).
+    """
+    ids = sorted({int(app_id) for app_id in app_ids})
+    if not ids:
+        return {}
+    conn = get_conn()
+    attempts: dict[int, int] = {}
+    try:
+        conn.execute("BEGIN")
+        for app_id in ids:
+            row = conn.execute(
+                "SELECT attempts FROM pending_products WHERE app_id = ?",
+                (app_id,),
+            ).fetchone()
+            if row is None:
+                updated_attempts = 1
+                conn.execute(
+                    """
+                    INSERT INTO pending_products
+                        (app_id, change_number, attempts, last_error)
+                    VALUES (?, ?, 1, ?)
+                    """,
+                    (app_id, change_number, error),
+                )
+            else:
+                updated_attempts = int(row["attempts"]) + 1
+                conn.execute(
+                    """
+                    UPDATE pending_products
+                    SET attempts = ?,
+                        change_number = COALESCE(?, change_number),
+                        last_attempt = datetime('now'),
+                        last_error = ?
+                    WHERE app_id = ?
+                    """,
+                    (updated_attempts, change_number, error, app_id),
+                )
+            attempts[app_id] = updated_attempts
+        conn.commit()
+        return attempts
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def clear_pending_products(app_ids: Iterable[int]) -> int:
+    ids = sorted({int(app_id) for app_id in app_ids})
+    if not ids:
+        return 0
+    conn = get_conn()
+    try:
+        removed = 0
+        conn.execute("BEGIN")
+        for start in range(0, len(ids), 400):
+            chunk = ids[start : start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cursor = conn.execute(
+                f"DELETE FROM pending_products WHERE app_id IN ({placeholders})",
+                chunk,
+            )
+            removed += cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
+        conn.commit()
+        return removed
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_pending_product_ids(limit: int = 1000) -> list[int]:
+    conn = get_conn(readonly=True)
+    try:
+        return [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT app_id FROM pending_products "
+                "ORDER BY first_seen, app_id LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def count_pending_products() -> int:
+    conn = get_conn(readonly=True)
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM pending_products").fetchone()[0])
     finally:
         conn.close()
 
