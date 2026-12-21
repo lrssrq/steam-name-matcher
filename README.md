@@ -244,6 +244,10 @@ INTERNAL_API_TOKEN=第二条随机串
   `USE_PROXY=true` 并配置 `HTTP_PROXY`。
 - `DATABASE=/data/steam_names.db` 已由 Compose 固定为 API 与 worker 的共享卷路径，
   无需在 `.env` 改相对路径。
+- worker 默认 `CHUNK_SIZE=200`、`PRODUCT_INFO_BATCH_SIZE=100`、
+  `STEAM_TIMEOUT_SECONDS=30`：PICS 产品信息请求会按 100 个 App 拆分，避免一次
+  请求 1000 个 App 超时；`CHUNK_SIZE` 只决定外层进度/提交粒度（内部仍会拆分），
+  即使旧 `.env` 保留 `1000` 也能工作，但建议改为 `200` 以获得更细的续跑粒度。
 - 其余限制默认值见 [`.env.example`](.env.example)；`RATE_LIMIT_QUERIES` 是
   “实际唯一查询数”，不是行数，应不小于 `SEARCH_BATCH_SIZE`。**不要提交 `.env`。**
 

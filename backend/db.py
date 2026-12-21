@@ -861,10 +861,13 @@ def readiness() -> tuple[bool, str]:
             return False, "migrating"
         if _state_in_conn(conn, "service_ready") != "1":
             return False, "initializing"
-        # Touch the catalog and FTS table so a truncated/corrupt database is
-        # reported as not ready rather than as an empty search result.
-        conn.execute("SELECT 1 FROM apps LIMIT 1").fetchone()
-        conn.execute("SELECT 1 FROM apps_fts LIMIT 1").fetchone()
+        # A flag alone is not proof of a usable catalog.  An initialization
+        # that received no usable Steam products must never open the site with
+        # an empty search index.
+        if conn.execute("SELECT 1 FROM apps LIMIT 1").fetchone() is None:
+            return False, "catalog_empty"
+        if conn.execute("SELECT 1 FROM apps_fts LIMIT 1").fetchone() is None:
+            return False, "fts_empty"
         return True, "ready"
     except sqlite3.Error:
         logger.warning("Catalog readiness check failed", exc_info=True)

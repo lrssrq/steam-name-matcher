@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
@@ -26,6 +27,22 @@ from steam_utils import (
 logger = logging.getLogger(__name__)
 
 _client = None
+
+
+class IncompleteProductResponse(SteamRequestError):
+    """Steam's response omitted requested app IDs after all retries."""
+
+    def __init__(self, requested_ids: list[int], missing_ids: list[int]):
+        self.requested_ids = list(requested_ids)
+        self.missing_ids = list(missing_ids)
+        preview = ", ".join(str(app_id) for app_id in self.missing_ids[:20])
+        if len(self.missing_ids) > 20:
+            preview += ", ..."
+        super().__init__(
+            "Steam product response omitted "
+            f"{len(self.missing_ids)} of {len(self.requested_ids)} requested apps "
+            f"after retries: {preview}"
+        )
 
 
 def _now_iso() -> str:
@@ -46,7 +63,9 @@ def _reset_client() -> None:
     if old is not None:
         try:
             old.disconnect()
-        except Exception:
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             logger.debug("Failed to disconnect Steam client", exc_info=True)
 
 
@@ -74,12 +93,19 @@ def _fetch_chunk(
 ) -> dict:
     """Fetch one product chunk with bounded retries; raise if all fail."""
     attempts = (config.STEAM_RETRIES if retries is None else retries) + 1
-    last_error: Exception | None = None
+    last_error: BaseException | None = None
     for attempt in range(attempts):
-        active_client = client if client is not None else _get_persistent_client()
         try:
+            active_client = (
+                client if client is not None else _get_persistent_client()
+            )
             return _invoke_product_loader(product_loader, app_ids, active_client)
-        except Exception as exc:  # transport/PICS errors, never writes here
+        except BaseException as exc:
+            # gevent.timeout.Timeout inherits BaseException, not Exception.
+            # Keep the worker alive and retry instead of crashing on a Steam
+            # PICS timeout.  KeyboardInterrupt/SystemExit are control flow.
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             last_error = exc
             logger.warning(
                 "Product chunk failed (attempt %d/%d, %d ids, first=%s, last=%s): %s",
@@ -101,6 +127,94 @@ def _fetch_chunk(
     ) from last_error
 
 
+def _ids_preview(app_ids: list[int]) -> str:
+    preview = ", ".join(str(app_id) for app_id in app_ids[:20])
+    return preview + (", ..." if len(app_ids) > 20 else "")
+
+
+def _is_unavailable(data: Any) -> bool:
+    """True when an app was explicitly returned without a usable name."""
+    if not isinstance(data, dict):
+        return True
+    return not (data.get("name") or data.get("names"))
+
+
+def _fetch_complete_chunk(
+    app_ids: list[int],
+    *,
+    client: Any = None,
+    product_loader: Callable[[list[int], Any], dict] | None = None,
+    retries: int | None = None,
+) -> dict:
+    """Fetch a chunk and require an explicit outcome for every requested ID.
+
+    A normal PICS response returns an entry for every app it could resolve.
+    Apps that are present but have no usable name are marked unavailable and
+    count as resolved.  IDs absent from the response are unexplained omissions:
+    retry only those IDs; if they are still missing, raise so the caller keeps
+    the old change number/cursor instead of silently advancing past them.
+    """
+    requested = list(dict.fromkeys(int(app_id) for app_id in app_ids))
+    if not requested:
+        return {}
+    attempts = (config.STEAM_RETRIES if retries is None else retries) + 1
+    merged: dict[int, Any] = {}
+    pending = requested[:]
+
+    for attempt in range(attempts):
+        chunk_results = _fetch_chunk(
+            pending,
+            client=client,
+            product_loader=product_loader,
+            retries=retries,
+        )
+        normalized: dict[int, Any] = {}
+        for raw_id, data in (chunk_results or {}).items():
+            try:
+                normalized[int(raw_id)] = data
+            except (TypeError, ValueError):
+                logger.warning("Ignoring product result with invalid app id %r", raw_id)
+        for app_id in pending:
+            if app_id in normalized:
+                merged[app_id] = normalized[app_id]
+
+        pending = [app_id for app_id in requested if app_id not in merged]
+        if not pending:
+            unavailable = [
+                app_id for app_id in requested if _is_unavailable(merged[app_id])
+            ]
+            if unavailable:
+                reasons = Counter(
+                    str(merged[app_id].get("reason", "unavailable"))
+                    if isinstance(merged[app_id], dict)
+                    else "unavailable"
+                    for app_id in unavailable
+                )
+                logger.info(
+                    "Product batch accounted for %d explicitly unavailable/no-name "
+                    "apps (%s): %s",
+                    len(unavailable),
+                    ", ".join(f"{reason}={count}" for reason, count in reasons.items()),
+                    _ids_preview(unavailable),
+                )
+            return merged
+
+        logger.warning(
+            "Product response omitted %d/%d requested apps (attempt %d/%d): %s",
+            len(pending),
+            len(requested),
+            attempt + 1,
+            attempts,
+            _ids_preview(pending),
+        )
+        if attempt + 1 < attempts:
+            delay = config.STEAM_RETRY_BACKOFF_SECONDS * (2**attempt)
+            if delay > 0:
+                time.sleep(delay)
+
+    raise IncompleteProductResponse(requested, pending)
+
+
 def _load_with_retry(
     loader: Callable[[Any], Any],
     *,
@@ -109,12 +223,16 @@ def _load_with_retry(
     description: str = "Steam request",
 ) -> Any:
     attempts = (config.STEAM_RETRIES if retries is None else retries) + 1
-    last_error: Exception | None = None
+    last_error: BaseException | None = None
     for attempt in range(attempts):
-        active_client = client if client is not None else _get_persistent_client()
         try:
+            active_client = (
+                client if client is not None else _get_persistent_client()
+            )
             return loader(active_client)
-        except Exception as exc:
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             last_error = exc
             logger.warning(
                 "%s failed (attempt %d/%d): %s",
@@ -137,7 +255,7 @@ def _load_with_retry(
 def _records(results: dict | None) -> list[tuple[int, str, dict]]:
     records: list[tuple[int, str, dict]] = []
     for app_id, data in (results or {}).items():
-        if not isinstance(data, dict):
+        if _is_unavailable(data):
             continue
         records.append(
             (
@@ -201,7 +319,7 @@ def initialize_catalog(
             chunk = all_apps[start : start + config.CHUNK_SIZE]
             missing = [app_id for app_id in chunk if app_id not in existing]
             if missing:
-                results = _fetch_chunk(
+                results = _fetch_complete_chunk(
                     missing,
                     client=client,
                     product_loader=product_loader,
@@ -219,7 +337,7 @@ def initialize_catalog(
         missing_all = [app_id for app_id in all_apps if app_id not in existing]
         for offset in range(0, len(missing_all), config.CHUNK_SIZE):
             chunk = missing_all[offset : offset + config.CHUNK_SIZE]
-            results = _fetch_chunk(
+            results = _fetch_complete_chunk(
                 chunk, client=client, product_loader=product_loader, retries=retries
             )
             inserted += _write_products(results)
@@ -228,6 +346,15 @@ def initialize_catalog(
                 "Catalog gap backfill: %d/%d",
                 min(offset + len(chunk), len(missing_all)),
                 len(missing_all),
+            )
+
+        if db.count_apps() == 0:
+            # All chunks can return "explicitly unavailable" entries, but a
+            # brand-new deployment still has no searchable catalog.  Keep
+            # init_status failed / service_ready false so /ready returns 503.
+            raise SteamRequestError(
+                "Catalog initialization resolved no usable Steam apps; "
+                "readiness remains false"
             )
 
         db.set_state("init_progress", total)
@@ -275,7 +402,7 @@ def reconcile_catalog(
             ids = db.get_app_ids_after(cursor, config.CHUNK_SIZE)
             if not ids:
                 break
-            results = _fetch_chunk(
+            results = _fetch_complete_chunk(
                 ids, client=client, product_loader=product_loader, retries=retries
             )
             written = _write_products(results, change_number=None, only_if_changed=True)
@@ -328,6 +455,7 @@ def check_changelist(
             db.set_state("last_sync_success_at", _now_iso())
             db.set_state("last_sync_result", "baseline")
             db.set_state("last_sync_error", "")
+            db.set_state("last_sync_unavailable_ids", "")
             return {
                 "status": "baseline",
                 "previous": None,
@@ -362,6 +490,7 @@ def check_changelist(
             db.set_state("last_sync_success_at", _now_iso())
             db.set_state("last_sync_result", "no_changes")
             db.set_state("last_sync_error", "")
+            db.set_state("last_sync_unavailable_ids", "")
             return {
                 "status": "no_changes",
                 "previous": previous,
@@ -371,13 +500,19 @@ def check_changelist(
             }
 
         written = 0
+        unavailable_ids: list[int] = []
         for start in range(0, len(apps), config.CHUNK_SIZE):
             chunk = apps[start : start + config.CHUNK_SIZE]
-            results = _fetch_chunk(
+            results = _fetch_complete_chunk(
                 chunk,
                 client=client,
                 product_loader=product_loader,
                 retries=retries,
+            )
+            unavailable_ids.extend(
+                app_id
+                for app_id in chunk
+                if app_id in results and _is_unavailable(results[app_id])
             )
             written += _write_products(results, change_number=target)
             logger.info(
@@ -395,12 +530,18 @@ def check_changelist(
         db.set_state("last_sync_success_at", _now_iso())
         db.set_state("last_sync_result", "updated")
         db.set_state("last_sync_error", "")
+        db.set_state(
+            "last_sync_unavailable_ids",
+            ",".join(str(app_id) for app_id in unavailable_ids[:200]),
+        )
         logger.info(
-            "PICS update complete: change %d -> %d, apps=%d, written=%d",
+            "PICS update complete: change %d -> %d, apps=%d, written=%d, "
+            "explicitly_unavailable=%d",
             previous,
             target,
             len(apps),
             written,
+            len(unavailable_ids),
         )
         return {
             "status": "updated",
@@ -408,6 +549,8 @@ def check_changelist(
             "advanced_to": target,
             "apps": len(apps),
             "written": written,
+            "unavailable": len(unavailable_ids),
+            "unavailable_ids": unavailable_ids[:20],
         }
     except Exception as exc:
         db.set_state(

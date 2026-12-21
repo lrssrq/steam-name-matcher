@@ -123,7 +123,9 @@ def _pics_get_changes_since(change_number, want_apps, want_packages, client=None
         return resp
     except SteamRequestError:
         raise
-    except Exception as exc:
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
         raise SteamRequestError(
             f"PICS request failed for change_number={change_number}"
         ) from exc
@@ -154,28 +156,58 @@ def get_changes_since(change_number, client=None):
 
 
 def get_product_info(app_ids, client=None):
-    """批量获取 App 产品信息，提取 name 和 name_localized"""
+    """批量获取 App 产品信息，提取 name 和 name_localized。
+
+    One PICS product-info request for 1000 apps can exceed the network timeout
+    on a fresh VPS, leaving gevent greenlets and an empty catalog.  The outer
+    scheduler chunk is therefore sent as smaller PICS batches; the scheduler
+    still records progress/commit points using the outer chunk.
+    """
+    ids = [int(app_id) for app_id in app_ids]
+    if not ids:
+        return {}
     own_client = client is None
     if own_client:
         client = _create_client()
 
     try:
-        info = client.get_product_info(apps=app_ids, timeout=config.STEAM_TIMEOUT)
         result = {}
-        if not info or "apps" not in info:
-            raise SteamRequestError(
-                f"PICS product info returned no apps payload for {len(app_ids)} ids"
+        batch_size = config.PRODUCT_INFO_BATCH_SIZE
+        for offset in range(0, len(ids), batch_size):
+            batch = ids[offset : offset + batch_size]
+            info = client.get_product_info(
+                apps=batch, timeout=config.STEAM_TIMEOUT
             )
+            if not info or "apps" not in info:
+                raise SteamRequestError(
+                    "PICS product info returned no apps payload for "
+                    f"batch at offset {offset} ({len(batch)} ids)"
+                )
 
-        for app_id_str, data in info["apps"].items():
-            app_id = int(app_id_str)
-            common = data.get("common", {})
-            if not common:
-                continue
-            name = common.get("name", "") or ""
-            names = common.get("name_localized", {}) or {}
-            if name or names:
-                result[app_id] = {"name": name, "names": names}
+            batch_set = set(batch)
+            for app_id_str, data in info["apps"].items():
+                app_id = int(app_id_str)
+                if app_id not in batch_set:
+                    continue
+                common = data.get("common", {}) or {}
+                name = common.get("name", "") or ""
+                names = common.get("name_localized", {}) or {}
+                if name or names:
+                    result[app_id] = {"name": name, "names": names}
+                else:
+                    # The app was explicitly present in Steam's response, but
+                    # it has no usable name (delisted/restricted/no common
+                    # block).  Record it so the scheduler can distinguish an
+                    # explained "unavailable" from an unexplained missing ID.
+                    result[app_id] = {
+                        "name": "",
+                        "names": {},
+                        "unavailable": True,
+                        "reason": "missing_token"
+                        if data.get("_missing_token")
+                        else "no_name",
+                        "missing_token": bool(data.get("_missing_token")),
+                    }
         return result
     finally:
         if own_client:

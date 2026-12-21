@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+import app as app_module
 import config
 import db
 import matching
@@ -31,6 +32,20 @@ def test_health_is_liveness_and_ready_is_503_until_worker_finishes(client, auth_
     ready = client.get("/ready")
     assert ready.status_code == 200
     assert ready.get_json()["status"] == "ready"
+
+
+def test_ready_is_503_when_catalog_is_empty_even_if_the_flag_is_set(empty_catalog):
+    db.set_state("service_ready", "1")
+    flask_app = app_module.create_app()
+    flask_app.config.update(TESTING=True)
+
+    with flask_app.test_client() as empty_client:
+        response = empty_client.get("/ready")
+
+    assert response.status_code == 503
+    body = response.get_json()
+    assert body["error"]["code"] == "not_ready"
+    assert body["error"]["reason"] == "catalog_empty"
 
 
 def test_internal_token_is_required(client, auth_headers, monkeypatch):

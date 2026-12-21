@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from gevent.timeout import Timeout
 
 import db
 import scheduler
@@ -97,6 +98,55 @@ def test_initialize_backfills_ids_missing_before_imported_checkpoint(empty_catal
     flat = [app_id for chunk in fetched for app_id in chunk]
     assert sorted(flat) == [1, 2, 4, 5]
     assert db.get_state("init_progress") == "5"
+
+
+def test_initialize_retries_gevent_timeout_instead_of_crashing(empty_catalog):
+    empty_catalog.STEAM_RETRIES = 1
+    empty_catalog.STEAM_RETRY_BACKOFF_SECONDS = 0
+    attempts = {"count": 0}
+
+    def timeout_then_succeed(app_ids, client):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            # gevent.timeout.Timeout inherits BaseException, not Exception.
+            raise Timeout(15)
+        return _products(app_ids, label="Recovered")
+
+    result = scheduler.initialize_catalog(
+        client=FakeClient(),
+        app_list_loader=lambda: [1, 2],
+        product_loader=timeout_then_succeed,
+        retries=1,
+    )
+
+    assert attempts["count"] == 2
+    assert result["status"] == "complete"
+    assert db.get_app_by_id(1)["name"] == "Recovered 1"
+    assert db.get_app_by_id(2)["name"] == "Recovered 2"
+
+
+def test_fetch_chunk_retries_timeout_during_client_creation(monkeypatch):
+    calls = {"clients": 0, "products": 0}
+
+    def flaky_get_client():
+        calls["clients"] += 1
+        if calls["clients"] == 1:
+            raise Timeout(15)
+        return FakeClient()
+
+    def product_loader(app_ids, client):
+        calls["products"] += 1
+        return _products(app_ids)
+
+    monkeypatch.setattr(scheduler, "_get_persistent_client", flaky_get_client)
+    monkeypatch.setattr(scheduler, "_reset_client", lambda: None)
+
+    result = scheduler._fetch_chunk(
+        [1, 2], product_loader=product_loader, retries=1
+    )
+
+    assert calls == {"clients": 2, "products": 1}
+    assert result[1]["name"] == "Game 1"
 
 
 def test_changelist_partial_failure_does_not_advance_and_retry_is_idempotent(
@@ -321,3 +371,227 @@ def test_reconcile_repairs_stale_names_and_resumes_after_chunk_failure(empty_cat
         retries=0,
     )
     assert skipped == {"status": "skipped", "checked": 0, "changed": 0}
+
+
+def test_initialize_empty_product_responses_fail_readiness_and_resume_after_recovery(
+    empty_catalog,
+):
+    def empty_loader(app_ids, client):
+        return {}
+
+    with pytest.raises(scheduler.IncompleteProductResponse) as excinfo:
+        scheduler.initialize_catalog(
+            client=FakeClient(),
+            app_list_loader=lambda: [400, 620],
+            product_loader=empty_loader,
+            retries=0,
+        )
+
+    assert excinfo.value.missing_ids == [400, 620]
+    assert db.get_state("init_status") == "failed"
+    assert db.count_apps() == 0
+    assert db.readiness() == (False, "catalog_empty")
+
+    # The same generated app list with a working Steam response resumes and
+    # produces a usable catalog.
+    result = scheduler.initialize_catalog(
+        client=FakeClient(),
+        app_list_loader=lambda: [400, 620],
+        product_loader=_products,
+        retries=0,
+    )
+
+    assert result == {"status": "complete", "total": 2, "inserted": 2}
+    assert db.get_state("init_status") == "complete"
+    assert db.get_all_app_ids() == {400, 620}
+    assert db.readiness() == (True, "ready")
+
+
+def test_initialize_explicitly_unavailable_only_does_not_make_an_empty_catalog_ready(
+    empty_catalog,
+):
+    def unavailable_loader(app_ids, client):
+        return {
+            app_id: {"name": "", "names": {}, "unavailable": True}
+            for app_id in app_ids
+        }
+
+    with pytest.raises(SteamRequestError, match="no usable Steam apps"):
+        scheduler.initialize_catalog(
+            client=FakeClient(),
+            app_list_loader=lambda: [400, 620],
+            product_loader=unavailable_loader,
+            retries=0,
+        )
+
+    assert db.get_state("init_status") == "failed"
+    assert db.count_apps() == 0
+    assert db.readiness()[0] is False
+
+    # Recovery works even though init_progress already covered both positions;
+    # the gap pass re-fetches missing IDs and fills the catalog.
+    result = scheduler.initialize_catalog(
+        client=FakeClient(),
+        app_list_loader=lambda: [400, 620],
+        product_loader=_products,
+        retries=0,
+    )
+    assert result["status"] == "complete"
+    assert db.get_all_app_ids() == {400, 620}
+    assert db.readiness() == (True, "ready")
+
+
+def test_changelist_empty_product_response_keeps_old_number_and_replays(empty_catalog):
+    db.upsert_apps(
+        [(400, "Old 400", {"english": "Old 400"})], change_number=100
+    )
+    db.set_state("change_number", "100")
+
+    def changes_loader(change_number, client):
+        return {"apps": [400], "current_change_number": 101}
+
+    with pytest.raises(scheduler.IncompleteProductResponse) as excinfo:
+        scheduler.check_changelist(
+            client=FakeClient(),
+            changes_loader=changes_loader,
+            product_loader=lambda app_ids, client: {},
+            retries=0,
+        )
+
+    assert excinfo.value.missing_ids == [400]
+    assert db.get_state("change_number") == "100"
+    assert db.get_app_by_id(400)["name"] == "Old 400"
+    assert db.get_state("last_sync_success_at") is None
+    assert "omitted" in (db.get_state("last_sync_error") or "")
+
+    result = scheduler.check_changelist(
+        client=FakeClient(),
+        changes_loader=changes_loader,
+        product_loader=lambda app_ids, client: _products(app_ids, label="Replayed"),
+        retries=0,
+    )
+    assert result["status"] == "updated"
+    assert db.get_state("change_number") == "101"
+    assert db.get_app_by_id(400)["name"] == "Replayed 400"
+    assert db.get_state("last_sync_error") == ""
+
+
+def test_changelist_partial_product_response_retries_missing_ids_before_advancing(
+    empty_catalog,
+):
+    db.upsert_apps(
+        [
+            (400, "Old 400", {"english": "Old 400"}),
+            (620, "Old 620", {"english": "Old 620"}),
+        ],
+        change_number=100,
+    )
+    db.set_state("change_number", "100")
+    calls: list[list[int]] = []
+
+    def changes_loader(change_number, client):
+        return {"apps": [400, 620], "current_change_number": 101}
+
+    def partial_then_complete(app_ids, client):
+        calls.append(list(app_ids))
+        if len(calls) == 1:
+            return {400: {"name": "Partial 400", "names": {"english": "Partial 400"}}}
+        return _products(app_ids, label="Complete")
+
+    result = scheduler.check_changelist(
+        client=FakeClient(),
+        changes_loader=changes_loader,
+        product_loader=partial_then_complete,
+        retries=1,
+    )
+
+    assert calls == [[400, 620], [620]]
+    assert result["status"] == "updated"
+    assert result["written"] == 2
+    assert db.get_state("change_number") == "101"
+    assert db.get_app_by_id(400)["name"] == "Partial 400"
+    assert db.get_app_by_id(620)["name"] == "Complete 620"
+
+
+def test_changelist_partial_product_still_missing_does_not_advance(empty_catalog):
+    db.upsert_apps(
+        [
+            (400, "Old 400", {"english": "Old 400"}),
+            (620, "Old 620", {"english": "Old 620"}),
+        ],
+        change_number=100,
+    )
+    db.set_state("change_number", "100")
+
+    def changes_loader(change_number, client):
+        return {"apps": [400, 620], "current_change_number": 101}
+
+    def only_400(app_ids, client):
+        return {400: {"name": "Partial 400", "names": {"english": "Partial 400"}}}
+
+    with pytest.raises(scheduler.IncompleteProductResponse) as excinfo:
+        scheduler.check_changelist(
+            client=FakeClient(),
+            changes_loader=changes_loader,
+            product_loader=only_400,
+            retries=0,
+        )
+
+    assert excinfo.value.missing_ids == [620]
+    assert db.get_state("change_number") == "100"
+    # The successful subset is not committed from a failed chunk; replay is
+    # safe and writes both apps once the missing ID is returned.
+    assert db.get_app_by_id(400)["name"] == "Old 400"
+    assert db.get_app_by_id(620)["name"] == "Old 620"
+    assert db.get_state("last_sync_success_at") is None
+
+    result = scheduler.check_changelist(
+        client=FakeClient(),
+        changes_loader=changes_loader,
+        product_loader=lambda app_ids, client: _products(app_ids, label="Replayed"),
+        retries=0,
+    )
+    assert result["status"] == "updated"
+    assert db.get_state("change_number") == "101"
+    assert db.get_app_by_id(400)["name"] == "Replayed 400"
+    assert db.get_app_by_id(620)["name"] == "Replayed 620"
+
+
+def test_changelist_explicitly_unavailable_apps_advance_with_trace(empty_catalog):
+    db.upsert_apps(
+        [
+            (400, "Old 400", {"english": "Old 400"}),
+            (620, "Old 620", {"english": "Old 620"}),
+        ],
+        change_number=100,
+    )
+    db.set_state("change_number", "100")
+
+    def changes_loader(change_number, client):
+        return {"apps": [400, 620], "current_change_number": 101}
+
+    def unavailable_and_usable(app_ids, client):
+        return {
+            400: {"name": "", "names": {}, "unavailable": True},
+            620: {"name": "New 620", "names": {"english": "New 620"}},
+        }
+
+    result = scheduler.check_changelist(
+        client=FakeClient(),
+        changes_loader=changes_loader,
+        product_loader=unavailable_and_usable,
+        retries=0,
+    )
+
+    assert result["status"] == "updated"
+    assert result["advanced_to"] == 101
+    assert result["written"] == 1
+    assert result["unavailable"] == 1
+    assert result["unavailable_ids"] == [400]
+    assert db.get_state("change_number") == "101"
+    assert db.get_state("last_sync_unavailable_ids") == "400"
+    assert db.get_state("last_sync_error") == ""
+    # Explicitly unavailable apps are accounted for, not deleted or overwritten
+    # with an empty name.
+    assert db.get_app_by_id(400)["name"] == "Old 400"
+    assert db.get_app_by_id(620)["name"] == "New 620"

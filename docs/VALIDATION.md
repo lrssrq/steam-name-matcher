@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 81 passed（详见下方命令与覆盖） |
+| 后端 `pytest` | 95 passed（详见下方命令与覆盖） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
@@ -46,18 +46,29 @@ Set-Location ..
   故障抛出且不触达去价分支。
 - `tests/test_db.py`：旧库原地幂等迁移、`name_key` 回填、`app_id` 索引创建并被
   `EXPLAIN QUERY PLAN` 使用、候选本地化名称 3 条业务 SELECT（加 FTS5 内部 config
-  读取）而非 N+1、FTS 完整性/计数重建条件、重复写入不重复本地化行。
+  读取）而非 N+1、FTS 完整性/计数重建条件、重复写入不重复本地化行；就绪检查
+  要求 `apps` 与 `apps_fts` 都实际非空，空目录和空 FTS 分别报告
+  `catalog_empty` / `fts_empty`。
 - `tests/test_api.py`：Bearer token 必填、缺配置 503、`/ready` 初始化前 503、
   数据库故障 503 `database_error` 与空结果分离、旧 `results/count` 别名和统一
   元数据、批次去重后调用次数/唯一查询数、输入限制、内部 app 详情。
 - `tests/test_sync.py`：初始化失败后续跑且不重复写入；旧检查点之前缺口补全；
   PICS 部分批次写入成功后失败时 `change_number` 保持原值，重试相同窗口成功且
   改名落库；请求失败/成功但无变化/恢复后的明确区分；全量改名核对游标续跑、
-  不重复拉取已完成批次、保留 change number、成功后按间隔跳过。
+  不重复拉取已完成批次、保留 change number、成功后按间隔跳过；新增覆盖：
+  gevent `Timeout(BaseException)` 会重试而不是杀死 worker；产品信息按
+  `PRODUCT_INFO_BATCH_SIZE` 拆批；空产品响应/仅明确不可用应用的初始化不会
+  就绪，恢复响应后可续跑；空返回或部分返回未解释缺失时 `change_number` 不推进，
+  重试只请求缺失 ID；明确不可用（返回空名称）不阻塞游标并记录
+  `last_sync_unavailable_ids` 与计数。
 - `tests/test_worker.py`：在独立子进程启动真实 `worker.main()`（只替换联网的
   scheduler 调用），验证 worker 自身的日志/入口不会出现未定义名称、bootstrap
-  与一个同步循环能完成，并检查 `service_ready=1`。这个回归用例覆盖了部署时发现
-  的 `worker.py` 缺少 `logger` 定义问题。
+  与一个同步循环能完成，并检查 `service_ready=1`；另验证空目录即使
+  bootstrap 流程返回也会被 worker 拒绝标记就绪。覆盖了部署时发现的
+  `worker.py` 缺少 `logger` 定义问题。
+- `tests/test_steam_utils.py`：单次 PICS 产品信息请求按配置拆批、超时参数透传、
+  外部 persistent client 不被错误断开，以及“响应中明确返回但无可用名称”与
+  “响应完全遗漏的 ID”被区分。
 - `tests/test_contract.py`：5 个共享样例通过对应 JSON Schema；OpenAPI 公共/内部
   路由与认证声明；真实 Flask 单行/批量响应通过共享 Schema。
 - `tests/test_deploy_config.py`：仅 3 个服务；只有 web 发布 loopback 端口；api 无

@@ -88,7 +88,15 @@ def bootstrap() -> dict:
         # worker could have skipped a rename without missing the app ID.
         db.set_state("reconcile_last_completed_at", str(int(time.time())))
     reconcile_result = scheduler.reconcile_catalog()
+    if db.count_apps() == 0:
+        raise RuntimeError(
+            "Catalog bootstrap produced zero usable apps; refusing to mark ready"
+        )
     db.set_state("service_ready", "1")
+    ready, reason = db.readiness()
+    if not ready:
+        db.set_state("service_ready", "0")
+        raise RuntimeError(f"Catalog readiness check failed after bootstrap: {reason}")
     db.set_state("worker_started_at", str(int(time.time())))
     summary = {
         "init": init_result,
@@ -118,9 +126,9 @@ def main() -> None:
         try:
             bootstrap()
             break
-        except KeyboardInterrupt:
-            raise
-        except Exception:
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             logger.exception(
                 "Worker bootstrap failed; readiness stays false and retry follows in %.0fs",
                 startup_delay,
@@ -135,9 +143,9 @@ def main() -> None:
         try:
             result = scheduler.check_changelist()
             logger.info("Scheduled sync result: %s", result)
-        except KeyboardInterrupt:
-            raise
-        except Exception:
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             logger.exception(
                 "Scheduled PICS sync failed; change_number was not advanced"
             )
@@ -146,9 +154,9 @@ def main() -> None:
             reconcile_result = scheduler.reconcile_catalog()
             if reconcile_result.get("status") != "skipped":
                 logger.info("Scheduled reconciliation result: %s", reconcile_result)
-        except KeyboardInterrupt:
-            raise
-        except Exception:
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             logger.exception(
                 "Scheduled reconciliation failed; it will resume from reconcile_cursor"
             )

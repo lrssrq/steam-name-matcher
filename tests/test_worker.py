@@ -29,12 +29,17 @@ def test_worker_main_boots_logs_and_runs_one_sync_cycle(tmp_path):
     code = textwrap.dedent(
         """
         import worker
+        import db
+        from gevent.timeout import Timeout
 
         calls = {"init": 0, "changes": 0, "reconcile": 0}
+        boot_attempts = {"count": 0}
+        real_bootstrap = worker.bootstrap
 
         def fake_initialize():
             calls["init"] += 1
-            return {"status": "complete", "total": 0, "inserted": 0}
+            db.upsert_apps([(620, "Portal 2", {"english": "Portal 2"})])
+            return {"status": "complete", "total": 1, "inserted": 1}
 
         def fake_reconcile():
             calls["reconcile"] += 1
@@ -48,7 +53,20 @@ def test_worker_main_boots_logs_and_runs_one_sync_cycle(tmp_path):
         worker.scheduler.reconcile_catalog = fake_reconcile
         worker.scheduler.check_changelist = fake_changes
 
+        def timeout_once_then_bootstrap():
+            boot_attempts["count"] += 1
+            if boot_attempts["count"] == 1:
+                raise Timeout(15)
+            return real_bootstrap()
+
+        worker.bootstrap = timeout_once_then_bootstrap
+
+        sleeps = {"count": 0}
+
         def stop_after_one_cycle(_seconds):
+            sleeps["count"] += 1
+            if sleeps["count"] == 1:
+                return
             # One reconcile during bootstrap, then one more at the end of the
             # first scheduled loop iteration.
             assert calls == {"init": 1, "changes": 1, "reconcile": 2}, calls
@@ -74,6 +92,7 @@ def test_worker_main_boots_logs_and_runs_one_sync_cycle(tmp_path):
     assert completed.returncode == 0, combined
     assert "NameError" not in combined
     assert "Steam catalog worker starting" in combined
+    assert "Worker bootstrap failed" in combined
     assert "Worker bootstrap complete" in combined
     assert "Scheduled sync result" in combined
 
@@ -85,3 +104,60 @@ def test_worker_main_boots_logs_and_runs_one_sync_cycle(tmp_path):
     finally:
         conn.close()
     assert ready == ("1",)
+
+
+def test_worker_bootstrap_refuses_to_mark_an_empty_catalog_ready(tmp_path):
+    database = tmp_path / "empty-worker.db"
+    env = os.environ.copy()
+    env["DATABASE"] = str(database)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(ROOT / "backend"), env.get("PYTHONPATH", "")]
+    )
+    code = textwrap.dedent(
+        """
+        import worker
+
+        worker.scheduler.initialize_catalog = lambda: {
+            "status": "complete", "total": 2, "inserted": 0
+        }
+        worker.scheduler.reconcile_catalog = lambda: {
+            "status": "skipped", "checked": 0, "changed": 0
+        }
+
+        try:
+            worker.bootstrap()
+        except RuntimeError as exc:
+            print("BOOTSTRAP_REFUSED", exc)
+        else:
+            raise SystemExit(2)
+
+        import db
+        print("READINESS", db.readiness())
+        """
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    combined = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, combined
+    assert "BOOTSTRAP_REFUSED" in combined
+    assert "zero usable apps" in combined
+    assert "READINESS (False, 'initializing')" in combined
+
+    conn = sqlite3.connect(database)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0] == 0
+        flag = conn.execute(
+            "SELECT value FROM state WHERE key = 'service_ready'"
+        ).fetchone()
+        assert flag is None or flag[0] != "1"
+    finally:
+        conn.close()

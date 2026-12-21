@@ -36,12 +36,15 @@ def _float_env(name: str, default: float, minimum: float, maximum: float) -> flo
 
 
 DATABASE = os.getenv("DATABASE", "steam_names.db")
-CHUNK_SIZE = _int_env("CHUNK_SIZE", 1000, 1, 5000)
+CHUNK_SIZE = _int_env("CHUNK_SIZE", 200, 1, 5000)
+# Outer catalog chunks are written together; PICS product-info requests are
+# subdivided further so one large 1000-app request cannot exceed the timeout.
+PRODUCT_INFO_BATCH_SIZE = _int_env("PRODUCT_INFO_BATCH_SIZE", 100, 1, 1000)
 LOG_LEVEL = os.getenv("LOG_LEVEL", "info").upper()
 STEAM_API_KEY = os.getenv("STEAM_API_KEY", "")
 HTTP_PROXY = os.getenv("HTTP_PROXY", "")
 USE_PROXY = os.getenv("USE_PROXY", "false").lower() not in ("false", "0", "no", "")
-STEAM_TIMEOUT = _float_env("STEAM_TIMEOUT_SECONDS", 15.0, 1.0, 120.0)
+STEAM_TIMEOUT = _float_env("STEAM_TIMEOUT_SECONDS", 30.0, 1.0, 120.0)
 STEAM_RETRIES = _int_env("STEAM_RETRIES", 2, 0, 10)
 STEAM_RETRY_BACKOFF_SECONDS = _float_env("STEAM_RETRY_BACKOFF_SECONDS", 1.0, 0.0, 60.0)
 SYNC_INTERVAL_SECONDS = _float_env("SYNC_INTERVAL_SECONDS", 15.0, 1.0, 3600.0)

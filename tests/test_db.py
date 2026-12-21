@@ -188,3 +188,18 @@ def test_insert_app_is_idempotent_and_updates_localized_rows(catalog):
     finally:
         conn.close()
     assert db.insert_app(9001, "New Name", {"schinese": "新名"}, 2, only_if_changed=True) is False
+
+
+def test_readiness_requires_a_nonempty_catalog_and_fts(empty_catalog):
+    assert db.readiness() == (False, "catalog_empty")
+
+    db.upsert_apps([(620, "Portal 2", {"english": "Portal 2"})])
+    assert db.readiness() == (True, "ready")
+
+    conn = db.get_conn()
+    try:
+        conn.execute("DELETE FROM apps_fts WHERE rowid = 620")
+        conn.commit()
+    finally:
+        conn.close()
+    assert db.readiness() == (False, "fts_empty")
