@@ -1,84 +1,56 @@
-# Steam Name Matcher
+# Backend — Flask 内部 API + 单 worker
 
-## 安装
+后端统一计算价格识别、匹配类型与排序。完整
+架构、环境变量和部署说明见[仓库根 README](../README.md) 与
+[运维手册](../deploy/OPERATIONS.md)。
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
+## 入口
 
-## 初始化
+| 命令 | 用途 |
+|---|---|
+| `sh start.sh` | 仅 Gunicorn API；不做迁移/初始化/同步。Compose 的 `api` |
+| `python -u worker.py` | **唯一**的迁移、初始化、补缺、改名核对和定时同步进程。Compose 的 `worker` |
+| `python app.py` | 本地开发用 Flask 服务器（仅监听 127.0.0.1；不迁移/不同步） |
+| `python init_db.py` | 非交互维护 CLI；正常运行请停 worker 后使用 |
+| `python init_db.py --reconcile [--force]` | 续跑/强制执行全量改名核对（按 `reconcile_cursor`） |
+| `python init_db.py --changes` | 手动执行一次 PICS 变更窗口（失败不推进编号） |
+| `python backup_sqlite.py --source ... --output ...` | WAL 安全在线备份 + 完整性/计数报告 |
+| `python scheduler_daemon.py` | 兼容旧部署脚本，内部直接委托 `worker.main()`，不要与 `worker.py` 同时运行 |
 
-```bash
-# 全量拉取 Steam App 名称并建立索引（耗时长，只需一次）
-python init_db.py
-```
-
-## 开发
-
-```bash
-python app.py  # Flask + Scheduler 一体运行，http://localhost:5000
-```
-
-测试：
-
-```bash
-curl "http://localhost:5000/search?q=反恐"
-curl "http://localhost:5000/search?q=Counter-Strike&lang=english"
-curl "http://localhost:5000/app/730"
-```
-
-## 生产部署
-
-Scheduler 和 API 分离为两个进程。
-
-### PM2
-
-```bash
-pm2 start "gunicorn -w 2 -b 0.0.0.0:5000 app:app" --name steam-api
-pm2 start ".venv/bin/python scheduler_daemon.py" --name steam-scheduler
-pm2 save
-pm2 startup
-```
-
-### Railway
-
-1. Fork 项目到 GitHub
-2. Railway 面板 → New Project → Deploy from GitHub → 选择仓库
-3. 添加 Volume：路径 `/data`，大小 1 GB
-4. 添加环境变量：
-
-```
-DATABASE=/data/steam_names.db
-USE_PROXY=false
-STEAM_API_KEY=your_steam_api_key
-```
-
-启动时自动检测数据库，空库则自动跑全量初始化（首次部署耗时较长，后续秒启动）。数据在 Volume 里持久化，后续部署不会丢失。
-
-### CLI
-
-```bash
-gunicorn -w 2 -b 0.0.0.0:5000 app:app &
-python scheduler_daemon.py &
-```
+`INTERNAL_API_TOKEN` 必填且至少 32 字符；`/search`、`/search/batch`、`/app/<id>`
+需要 `Authorization: Bearer ...`，`/health` 是进程存活探针，`/ready` 才表示
+worker 已完成迁移/初始化/核对（`service_ready=1` 且 schema 正确）。缺失 token
+或目录未就绪时返回 503，不会返回空搜索结果。
 
 ## 环境变量
 
-| 变量 | 默认值 | 说明 |
-|---|---|---|
-| `DATABASE` | `steam_names.db` | SQLite 文件路径 |
-| `STEAM_API_KEY` | — | Steam Web API Key |
-| `HTTP_PROXY` | `http://127.0.0.1:10808` | 代理地址 |
-| `USE_PROXY` | `true` | `false` 关闭代理 |
+见[根 `.env.example`](../.env.example)。Compose 对 API 与 worker 显式设置
+`DATABASE=/data/steam_names.db`。本地开发至少设置 `DATABASE`、
+`INTERNAL_API_TOKEN`；worker 还需要 Steam 网络（可选 `STEAM_API_KEY`、
+`USE_PROXY`/`HTTP_PROXY`），自己设置 `CHUNK_SIZE`、重试参数与同步间隔。
 
-VPS 海外部署设 `USE_PROXY=false`。
+## 测试与维护
 
-## API
-
+```powershell
+# 在仓库根
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest
 ```
-GET /search?q=<keyword>&lang=<lang>&limit=<n>
-GET /app/<app_id>
-GET /health
-```
+
+- 匹配策略/价格/DB 服务测试：`tests/test_matching.py`
+- API 鉴权、就绪、限流边界与错误：`tests/test_api.py`
+- 迁移、索引、N+1 与 FTS：`tests/test_db.py`
+- 同步中断/重试/改名核对：`tests/test_sync.py`
+- 共享接口契约与部署静态检查：`tests/test_contract.py`、`tests/test_deploy_config.py`
+- 只读快照旧版/新版性能对比：`tests/benchmarks/compare_search.py`
+
+## 状态键（`state` 表）
+
+| Key | 含义 |
+|---|---|
+| `schema_version` / `fts_version` | 兼容迁移版本 / 全文索引格式版本 |
+| `service_ready` | worker 启动即先清 0；迁移、初始化、核对完成才置 1 |
+| `init_status` / `init_progress` / `init_total` / `last_init_error` | 初始化可续跑状态与最近错误 |
+| `change_number` | **已完整写入**的 PICS 变更窗口编号；失败批次不推进 |
+| `last_sync_attempt_at` / `last_sync_success_at` / `last_sync_result` / `last_sync_error` | 同步可观测性；`last_sync_error` 保留失败详情，成功清空 |
+| `reconcile_running` / `reconcile_cursor` / `reconcile_required` / `reconcile_last_completed_at` / `last_reconcile_error` | 全量改名核对的续跑游标与时间 |
