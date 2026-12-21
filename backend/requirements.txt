@@ -1,0 +1,8 @@
+flask
+steam[client]
+gevent
+requests
+apscheduler
+python-dotenv
+PySocks
+gunicorn
