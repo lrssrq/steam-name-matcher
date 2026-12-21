@@ -52,8 +52,8 @@ function install(values: Record<string, string>) {
 
 function clearLimiters() {
   const scope = globalThis as unknown as Record<symbol, unknown>;
-  delete scope[Symbol.for("steam-name-matcher.query-rate-limiter")];
-  delete scope[Symbol.for("steam-name-matcher.verify-rate-limiter")];
+  delete scope[Symbol.for("steam-namer-matcher.query-rate-limiter")];
+  delete scope[Symbol.for("steam-namer-matcher.verify-rate-limiter")];
 }
 
 async function sessionCookie(): Promise<string> {

@@ -34,7 +34,7 @@ Set-Location ..
 
 .\.venv\Scripts\python.exe tests\e2e\local_http_smoke.py
 .\.venv\Scripts\python.exe tests\benchmarks\compare_search.py `
-  --source-db 'G:\steam-name-matcher\steam_names.db' --runs 20 `
+  --source-db 'C:\path\to\steam_names.db' --runs 20 `
   --output docs\benchmark-results.json
 ```
 

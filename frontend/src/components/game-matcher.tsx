@@ -572,7 +572,7 @@ export default function GameMatcher() {
     <div className="max-w-2xl mx-auto w-full space-y-6 px-4 pb-12">
       <header className="text-center pt-8 pb-2">
         <h1 className="text-2xl font-bold text-steam-text tracking-tight">
-          Steam Name Matcher
+          Steam Namer Matcher
         </h1>
         <p className="mt-1 text-sm text-steam-text-muted">
           每行粘贴一个游戏名；支持去价格、批量搜索、逐行手选，并生成 Steam

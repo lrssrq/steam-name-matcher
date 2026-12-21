@@ -77,8 +77,8 @@ interface LimiterHolder {
   limiter: MemoryRateLimiter;
 }
 
-const QUERY_LIMITER_KEY = Symbol.for("steam-name-matcher.query-rate-limiter");
-const VERIFY_LIMITER_KEY = Symbol.for("steam-name-matcher.verify-rate-limiter");
+const QUERY_LIMITER_KEY = Symbol.for("steam-namer-matcher.query-rate-limiter");
+const VERIFY_LIMITER_KEY = Symbol.for("steam-namer-matcher.verify-rate-limiter");
 
 type LimiterGlobal = typeof globalThis & {
   [QUERY_LIMITER_KEY]?: LimiterHolder;

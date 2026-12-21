@@ -1,9 +1,10 @@
 # 运维手册：部署、备份、恢复、升级与回滚
 
-> 适用版本：统一仓库 `main`（Compose 项目名 `steam-name-matcher`）。
+> 适用版本：统一仓库 `main`（Compose 项目名 `steam-namer-matcher`；当前开发目录
+> `G:\steam-namer-matcher`）。
 > 本手册中的所有数据库操作都只针对**新部署的命名卷**或**隔离副本**。原站点、
-> 原仓库和原数据库在切换前保持不动。上线前必须核实生产库位置，不能假设开发机
-> `G:\steam-name-matcher\steam_names.db` 就是生产库。
+> 原数据库和备份在切换前保持不动。上线前必须核实生产库位置，不能假设任何开发机
+> 上的旧库就是生产库；原开发仓库已按要求清理。
 
 ## 0. 运行拓扑与安全边界
 
@@ -25,20 +26,26 @@
 - `TURNSTILE_EXPECTED_HOSTNAME`、会话密钥、Turnstile 密钥、内部 token 缺失或
   无效时，公开搜索路由返回 503 `not_configured`，属于预期的 fail-closed 行为。
 
-默认项目名的最终卷名是 `steam-name-matcher_catalog-data`（以
+默认项目名的最终卷名是 `steam-namer-matcher_catalog-data`（以
 `docker volume ls` 与 `docker compose config` 为准）。使用 `-p snm-rehearsal`
 时卷名会随之变成 `snm-rehearsal_catalog-data`。
 
+如果服务器此前已用旧 Compose 项目名 `steam-name-matcher` 启动过：改名后的新栈
+默认会寻找新的 `steam-namer-matcher_catalog-data` 卷，不会自动接上旧卷。请先
+停写、备份并恢复到新卷（或保留旧卷后再切换），绝不要把新空卷当成已有数据。
+
 ## 1. 上线前确认
 
-1. 记录两个原仓库和当前统一仓库的提交；检查工作区是否干净。基线：
-   后端 `85886ea0672cfbfaaccf1fc1888111f4a3ba6d85`、前端
-   `f4b01a5222846ff8c53a3ba95f87f941820080f6`。统一仓库的
-   `docs/provenance.md` 记录了子树与提交的对应关系。
+1. 记录当前统一仓库的提交；检查工作区是否干净。原仓库基线后端
+   `85886ea0672cfbfaaccf1fc1888111f4a3ba6d85`、前端
+   `f4b01a5222846ff8c53a3ba95f87f941820080f6`，以及后端远程后续提交
+   `6ff4abf580eaf3e4ec44ec27b15344a2bd8c6529`，都已保存在统一仓库历史中
+   （标签 `legacy-backend` / `legacy-frontend`）；旧仓库已删除，见
+   `docs/provenance.md`。
 2. 在生产服务器/旧平台上确认**权威数据库**：旧服务的 `DATABASE` 环境变量、
    挂载卷和备份来源。不得直接把开发机 G 盘库当成生产库。
 3. 准备：Docker Engine 24+、Compose v2、一个能解析的正式域名、TLS 证书、
-   反向代理（示例见 `deploy/nginx/steam-name-matcher.conf`）。
+   反向代理（示例见 `deploy/nginx/steam-namer-matcher.conf`）。
 4. Cloudflare Turnstile：为正式主机名创建 widget，记录 site key / secret key；
    `TURNSTILE_EXPECTED_HOSTNAME` 必须是 Turnstile siteverify 返回的裸主机名。
    测试/预发布域名要使用独立配置，不能把生产主机名写进测试环境。

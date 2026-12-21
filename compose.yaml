@@ -1,4 +1,4 @@
-name: steam-name-matcher
+name: steam-namer-matcher
 
 x-python-environment: &python-environment
   DATABASE: /data/steam_names.db
@@ -21,7 +21,7 @@ x-python-environment: &python-environment
 x-python-service: &python-service
   build:
     context: ./backend
-  image: steam-name-matcher-backend:local
+  image: steam-namer-matcher-backend:local
   restart: unless-stopped
   volumes:
     - catalog-data:/data
@@ -74,7 +74,7 @@ services:
   web:
     build:
       context: ./frontend
-    image: steam-name-matcher-web:local
+    image: steam-namer-matcher-web:local
     restart: unless-stopped
     environment:
       BACKEND_URL: http://api:5000

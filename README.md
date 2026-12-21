@@ -1,4 +1,4 @@
-# Steam Name Matcher — Unified
+# steam-namer-matcher
 
 Steam 名称匹配工具的合并改进版：粘贴每行一个游戏名，自动/手动挑选 Steam
 游戏，并生成 `[url=...]游戏名[/url]` BBCode。
@@ -10,8 +10,10 @@ Steam 名称匹配工具的合并改进版：粘贴每行一个游戏名，自�
 - **部署**：Docker Compose 三个服务 `web` / `api` / `worker`；只有 `web`
   发布到 `127.0.0.1`，由 HTTPS 反向代理接入
 
-> 本仓库在独立目录中创建，两个原仓库和现有线上站点没有被修改，也没有执行
-> 生产切换。本机没有可用的 Docker 守护进程，因此镜像构建/容器运行/真实
+> 项目已统一更名为 **steam-namer-matcher**。两个原仓库、对应 GitHub 远程仓库和
+> 旧本地目录已按要求清理，完整提交历史保留在本仓库中（见
+> [`docs/provenance.md`](docs/provenance.md)）。现有线上站点没有被修改，也没有
+> 执行生产切换。本机没有可用的 Docker 守护进程，因此镜像构建/容器运行/真实
 > Cloudflare Turnstile 仍需在目标服务器按运维手册验收；详见
 > [`docs/VALIDATION.md`](docs/VALIDATION.md)。
 
@@ -142,7 +144,7 @@ Set-Location backend
    分别生成 `SESSION_SECRET` 和 `INTERNAL_API_TOKEN`。**不要提交 `.env`。**
 3. `docker compose build && docker compose up -d`。只有 `127.0.0.1:3000`
    （或 `.env` 里的 `WEB_PORT`）发布到宿主机；在宿主机反代到它。
-4. 按 [`deploy/nginx/steam-name-matcher.conf`](deploy/nginx/steam-name-matcher.conf)
+4. 按 [`deploy/nginx/steam-namer-matcher.conf`](deploy/nginx/steam-namer-matcher.conf)
    配置 HTTPS 反向代理（替换域名/证书；文件放在 `/etc/nginx/conf.d/` 时自带的
    `limit_req_zone` 位于 http 上下文）。
 5. 首次/迁移前按 [`deploy/OPERATIONS.md`](deploy/OPERATIONS.md) 做在线一致性备份、
@@ -152,6 +154,11 @@ Compose 显式设置 API/worker 共享 `DATABASE=/data/steam_names.db`。数据�
 `catalog-data` 命名卷；重建容器不会丢失，`docker compose down -v` 会删卷，除非
 明确要清空隔离副本，否则不要加 `-v`。环境变量说明见
 [`.env.example`](.env.example)。
+
+> 如果某台服务器曾用旧项目名 `steam-name-matcher` 启动过，改名会改变 Compose
+> 的默认项目名和卷名（`steam-namer-matcher_catalog-data`）。不要把新的空卷误当
+> 已有数据；先停写并按运维手册备份/恢复命名卷，或保留旧卷后再切换。全新服务器
+> 直接按本 README 部署即可。
 
 ## 接口与文档
 
