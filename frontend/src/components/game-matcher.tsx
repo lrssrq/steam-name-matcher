@@ -1,320 +1,713 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { GameResult, LineSearchStatus } from "@/types/game";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from "react";
+
+import type {
+  ApiErrorShape,
+  LineItem,
+  LineState,
+  ManualSelections,
+  PublicServerConfig,
+  SearchOutcome,
+} from "@/types/game";
 import { SEARCH_CONCURRENCY } from "@/lib/constants";
-import { searchGame, verifyTurnstile, TurnstileError } from "@/lib/api";
-import { parseLines, computeBbcode, processWithConcurrency } from "@/lib/utils";
+import { ApiError, fetchSession, searchBatch, verifyTurnstile } from "@/lib/api";
+import {
+  conditionKey,
+  extractOutcome,
+  normalizeQueryText,
+} from "@/lib/batch";
+import {
+  computeBbcodeForLines,
+  getLineDisplay,
+  reconcileLineIds,
+  summarizeSelections,
+  validateLineInputs,
+} from "@/lib/matcher-state";
+import { parseLines, processWithConcurrency } from "@/lib/utils";
 import GameResultCard from "./game-result-card";
 import BbcodeOutput from "./bbcode-output";
 import TurnstileWidget from "./turnstile-widget";
 
+interface SearchJob {
+  key: string;
+  requestId: string;
+  query: string;
+  stripPrices: boolean;
+  lineIds: string[];
+}
+
 export default function GameMatcher() {
   const [rawText, setRawText] = useState("");
-  const [results, setResults] = useState<Map<number, LineSearchStatus>>(
-    new Map(),
+  const [lines, setLines] = useState<LineItem[]>([]);
+  const [lineStates, setLineStates] = useState<Map<string, LineState>>(
+    () => new Map(),
   );
-  const [selected, setSelected] = useState<Map<number, GameResult>>(new Map());
-  const [globalError, setGlobalError] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const cacheRef = useRef<
-    Map<string, { result: LineSearchStatus; selected?: GameResult }>
-  >(new Map());
-
-  const [isVerified, setIsVerified] = useState(() => {
-    if (typeof window !== "undefined") {
-      return window.location.hostname !== "steam-name-matcher.vercel.app";
-    }
-    return false;
-  });
+  const [manualSelections, setManualSelections] = useState<ManualSelections>(
+    () => new Map(),
+  );
+  const [stripPrices, setStripPrices] = useState(false);
+  const [runtimeConfig, setRuntimeConfig] =
+    useState<PublicServerConfig | null>(null);
+  const [isVerified, setIsVerified] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [searchPending, setSearchPending] = useState(false);
-  const [searchTrigger, setSearchTrigger] = useState(0);
+  const [globalError, setGlobalError] = useState<string | null>(null);
 
-  const [stripPrices, setStripPrices] = useState(false);
+  // Mutable working copies are updated synchronously with their React state so
+  // late responses and rapid text edits never depend on a stale render closure.
+  const linesRef = useRef<LineItem[]>([]);
+  const statesRef = useRef<Map<string, LineState>>(new Map());
+  const manualRef = useRef<ManualSelections>(new Map());
+  const stripRef = useRef(false);
+  const runtimeRef = useRef<PublicServerConfig | null>(null);
+  const verifiedRef = useRef(false);
+  const queryCacheRef = useRef<Map<string, SearchOutcome>>(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+  const epochRef = useRef(0);
+  const pendingTargetRef = useRef<Set<string> | null>(null);
+  const lineCounterRef = useRef(0);
 
-  const lines = useMemo(
-    () => parseLines(rawText, stripPrices),
-    [rawText, stripPrices],
+  const makeLineId = useCallback(() => {
+    lineCounterRef.current += 1;
+    return `line-${lineCounterRef.current.toString(36)}-${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+  }, []);
+
+  const updateVerified = useCallback((value: boolean) => {
+    verifiedRef.current = value;
+    setIsVerified(value);
+  }, []);
+
+  const replaceStates = useCallback((next: Map<string, LineState>) => {
+    statesRef.current = next;
+    setLineStates(next);
+  }, []);
+
+  const replaceManual = useCallback((next: ManualSelections) => {
+    manualRef.current = next;
+    setManualSelections(next);
+  }, []);
+
+  const invalidateInFlight = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    epochRef.current += 1;
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchSession(controller.signal)
+      .then((config) => {
+        if (controller.signal.aborted) return;
+        runtimeRef.current = config;
+        setRuntimeConfig(config);
+        updateVerified(config.verified);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setGlobalError("无法检查搜索服务状态，请刷新页面后重试。");
+      });
+    return () => controller.abort();
+  }, [updateVerified]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      epochRef.current += 1;
+    };
+  }, []);
+
+  const startSearch = useCallback(
+    (targetIds?: Set<string> | null) => {
+      const config = runtimeRef.current;
+      if (!config || !config.configured) {
+        setGlobalError("搜索服务配置不完整，暂时不可用。");
+        return;
+      }
+      const activeLines = linesRef.current;
+      if (activeLines.length === 0) return;
+      const invalid = validateLineInputs(activeLines, config.limits);
+      if (invalid) {
+        setGlobalError(invalid);
+        return;
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const epoch = epochRef.current + 1;
+      epochRef.current = epoch;
+      setGlobalError(null);
+      setSearchPending(false);
+
+      const nextStates = new Map(statesRef.current);
+      const keyToIds = new Map<string, string[]>();
+      const jobsByKey = new Map<
+        string,
+        { query: string; stripPrices: boolean }
+      >();
+      const targets = targetIds ?? null;
+
+      for (const line of activeLines) {
+        if (targets && !targets.has(line.id)) {
+          if (!nextStates.has(line.id)) {
+            nextStates.set(line.id, { status: "idle" });
+          }
+          continue;
+        }
+        const query = normalizeQueryText(line.text);
+        const strip = stripRef.current;
+        const key = conditionKey(query, strip);
+        const cached = queryCacheRef.current.get(key);
+        if (cached) {
+          nextStates.set(line.id, { status: "done", outcome: cached });
+          continue;
+        }
+        nextStates.set(line.id, { status: "loading" });
+        const ids = keyToIds.get(key);
+        if (ids) {
+          ids.push(line.id);
+        } else {
+          keyToIds.set(key, [line.id]);
+          jobsByKey.set(key, { query, stripPrices: strip });
+        }
+      }
+
+      const pruned = new Map<string, LineState>();
+      for (const line of activeLines) {
+        const state = nextStates.get(line.id);
+        if (state) pruned.set(line.id, state);
+      }
+      replaceStates(pruned);
+
+      if (keyToIds.size === 0) return;
+
+      const jobs: SearchJob[] = Array.from(jobsByKey.entries()).map(
+        ([key, job], index) => ({
+          key,
+          requestId: `job-${index}`,
+          query: job.query,
+          stripPrices: job.stripPrices,
+          lineIds: keyToIds.get(key) ?? [],
+        }),
+      );
+      const effectiveBatchSize = Math.max(
+        1,
+        Math.min(config.limits.batchSize, config.rateLimit.queries),
+      );
+      const chunks: SearchJob[][] = [];
+      for (let i = 0; i < jobs.length; i += effectiveBatchSize) {
+        chunks.push(jobs.slice(i, i + effectiveBatchSize));
+      }
+
+      const applyStateToIds = (ids: string[], state: LineState) => {
+        if (epochRef.current !== epoch) return;
+        const activeIds = new Set(linesRef.current.map((line) => line.id));
+        const next = new Map(statesRef.current);
+        let changed = false;
+        for (const id of ids) {
+          if (!activeIds.has(id)) continue;
+          next.set(id, state);
+          changed = true;
+        }
+        if (changed) replaceStates(next);
+      };
+
+      const failOutstanding = (error: ApiErrorShape) => {
+        if (epochRef.current !== epoch) return;
+        const next = new Map(statesRef.current);
+        let changed = false;
+        for (const [id, state] of next) {
+          if (state.status === "loading") {
+            next.set(id, { status: "error", error });
+            changed = true;
+          }
+        }
+        if (changed) replaceStates(next);
+      };
+
+      const run = async () => {
+        await processWithConcurrency(
+          chunks,
+          SEARCH_CONCURRENCY,
+          async (chunk) => {
+            if (controller.signal.aborted || epochRef.current !== epoch) return;
+            let response;
+            try {
+              response = await searchBatch(
+                chunk.map((job) => ({
+                  id: job.requestId,
+                  query: job.query,
+                  stripPrices: job.stripPrices,
+                })),
+                controller.signal,
+              );
+            } catch (error: unknown) {
+              if (controller.signal.aborted || epochRef.current !== epoch) {
+                return;
+              }
+              if (error instanceof DOMException && error.name === "AbortError") {
+                return;
+              }
+              const apiError =
+                error instanceof ApiError
+                  ? error
+                  : new ApiError(0, {
+                      code: "network_error",
+                      message: "无法连接搜索服务，请稍后重试。",
+                      retryable: true,
+                    });
+
+              const seconds =
+                apiError.retryAfterSeconds ?? config.rateLimit.windowSeconds;
+              if (
+                apiError.status === 403 ||
+                apiError.code === "verification_required"
+              ) {
+                updateVerified(false);
+                setSearchPending(true);
+                pendingTargetRef.current = null;
+                failOutstanding({
+                  code: "verification_required",
+                  message: "验证已过期，请完成验证后重试该条目。",
+                  retryable: true,
+                });
+                setGlobalError(
+                  "验证已过期，请完成验证；已完成和已手选的结果已保留。",
+                );
+                controller.abort();
+                return;
+              }
+              if (apiError.status === 429) {
+                failOutstanding({
+                  code: "rate_limited",
+                  message: `查询次数已达上限，请 ${seconds} 秒后重试。`,
+                  retryable: true,
+                });
+                setGlobalError(
+                  `查询次数已达上限，请 ${seconds} 秒后重试；已完成和已手选的结果已保留。`,
+                );
+                controller.abort();
+                return;
+              }
+              failOutstanding({
+                code: apiError.code,
+                message: apiError.message,
+                retryable: apiError.retryable,
+              });
+              setGlobalError(
+                `${apiError.message} 已完成和已手选的结果已保留，可稍后重试失败的条目。`,
+              );
+              controller.abort();
+              return;
+            }
+
+            if (controller.signal.aborted || epochRef.current !== epoch) return;
+            const resultById = new Map(
+              response.results.map((result) => [result.id, result]),
+            );
+            for (const job of chunk) {
+              if (epochRef.current !== epoch) return;
+              const result = resultById.get(job.requestId);
+              if (!result) {
+                applyStateToIds(job.lineIds, {
+                  status: "error",
+                  error: {
+                    code: "missing_result",
+                    message: "搜索服务没有返回该条目的结果，请重试。",
+                    retryable: true,
+                  },
+                });
+                continue;
+              }
+              if (!result.ok) {
+                applyStateToIds(job.lineIds, {
+                  status: "error",
+                  error: result.error ?? {
+                    code: "item_error",
+                    message: "该条目搜索失败，请重试。",
+                    retryable: true,
+                  },
+                });
+                continue;
+              }
+              const outcome = extractOutcome(result);
+              if (!outcome) {
+                applyStateToIds(job.lineIds, {
+                  status: "error",
+                  error: {
+                    code: "invalid_outcome",
+                    message: "搜索服务返回了不完整的结果，请重试。",
+                    retryable: true,
+                  },
+                });
+                continue;
+              }
+              queryCacheRef.current.set(job.key, outcome);
+              applyStateToIds(job.lineIds, { status: "done", outcome });
+            }
+          },
+          controller.signal,
+        );
+      };
+
+      void run().catch(() => {
+        if (controller.signal.aborted || epochRef.current !== epoch) return;
+        failOutstanding({
+          code: "client_error",
+          message: "搜索时发生错误，请重试未完成的条目。",
+          retryable: true,
+        });
+        setGlobalError("搜索时发生错误，请重试未完成的条目。已完成结果不受影响。");
+      });
+    },
+    [replaceStates, updateVerified],
   );
 
-  // Search on manual trigger
-  useEffect(() => {
-    if (searchTrigger === 0) return;
+  const handleTextChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) => {
+      const nextRaw = event.target.value;
+      invalidateInFlight();
+      pendingTargetRef.current = null;
+      setRawText(nextRaw);
 
-    if (abortRef.current) {
-      abortRef.current.abort();
-    }
+      const nextLines = reconcileLineIds(
+        linesRef.current,
+        parseLines(nextRaw),
+        makeLineId,
+      );
+      linesRef.current = nextLines;
+      setLines(nextLines);
+      const activeIds = new Set(nextLines.map((line) => line.id));
 
-    if (lines.length === 0 || !isVerified) return;
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    const cache = cacheRef.current;
-
-    const newResults = new Map<number, LineSearchStatus>();
-    const newSelected = new Map<number, GameResult>();
-    const toSearch: { query: string; index: number }[] = [];
-
-    for (let i = 0; i < lines.length; i++) {
-      const query = lines[i];
-      const cached = cache.get(query);
-      if (
-        cached &&
-        cached.result.status !== "loading" &&
-        cached.result.status !== "error"
-      ) {
-        newResults.set(i, cached.result);
-        if (cached.selected) newSelected.set(i, cached.selected);
-      } else {
-        newResults.set(i, { status: "loading" });
-        toSearch.push({ query, index: i });
+      const nextStates = new Map<string, LineState>();
+      for (const line of nextLines) {
+        const state = statesRef.current.get(line.id);
+        if (!state) continue;
+        nextStates.set(
+          line.id,
+          state.status === "loading" ? { status: "idle" } : state,
+        );
       }
-    }
+      replaceStates(nextStates);
 
-    setResults(new Map(newResults));
-    setSelected(new Map(newSelected));
-    setGlobalError(null);
+      const nextManual: ManualSelections = new Map();
+      for (const [id, appId] of manualRef.current) {
+        if (activeIds.has(id)) nextManual.set(id, appId);
+      }
+      replaceManual(nextManual);
+      setGlobalError(null);
+    },
+    [invalidateInFlight, makeLineId, replaceManual, replaceStates],
+  );
 
-    if (toSearch.length === 0) return;
+  const handleToggleStripPrices = useCallback(
+    (checked: boolean) => {
+      invalidateInFlight();
+      pendingTargetRef.current = null;
+      stripRef.current = checked;
+      setStripPrices(checked);
+      replaceStates(new Map());
+      setSearchPending(false);
+      setGlobalError(null);
+    },
+    [invalidateInFlight, replaceStates],
+  );
 
-    processWithConcurrency(
-      toSearch,
-      SEARCH_CONCURRENCY,
-      async (job) => {
-        if (controller.signal.aborted) return;
-        const { query, index: i } = job;
-        try {
-          const games = await searchGame(query, controller.signal);
-          if (controller.signal.aborted) return;
-          if (games.length > 0) {
-            newResults.set(i, { status: "found", games });
-            newSelected.set(i, games[0]);
-            cache.set(query, {
-              result: { status: "found", games },
-              selected: games[0],
-            });
-          } else {
-            newResults.set(i, { status: "not-found" });
-            cache.set(query, { result: { status: "not-found" } });
-          }
-        } catch (err: unknown) {
-          if (err instanceof DOMException && err.name === "AbortError") return;
-          if (controller.signal.aborted) return;
-          if (err instanceof TurnstileError) {
-            setIsVerified(false);
-            setSearchPending(true);
-            return;
-          }
-          newResults.set(i, {
-            status: "error",
-            message: err instanceof Error ? err.message : "Unknown error",
-          });
-        }
-        setResults(new Map(newResults));
-        setSelected(new Map(newSelected));
-      },
-      controller.signal,
-    ).catch(() => {});
+  const handleSelect = useCallback(
+    (lineId: string, appId: number) => {
+      const state = statesRef.current.get(lineId);
+      if (
+        !state ||
+        state.status !== "done" ||
+        !state.outcome.candidates.some(
+          (candidate) => candidate.app_id === appId,
+        )
+      ) {
+        return;
+      }
+      const next = new Map(manualRef.current);
+      next.set(lineId, appId);
+      replaceManual(next);
+    },
+    [replaceManual],
+  );
 
-    return () => controller.abort();
-  }, [searchTrigger]);
+  const handleConfirm = useCallback(
+    (lineId: string) => {
+      const state = statesRef.current.get(lineId);
+      const display = getLineDisplay(lineId, state, manualRef.current);
+      if (!display.candidate) return;
+      const next = new Map(manualRef.current);
+      next.set(lineId, display.candidate.app_id);
+      replaceManual(next);
+    },
+    [replaceManual],
+  );
 
-  const handleSelect = useCallback((lineIndex: number, game: GameResult) => {
-    setSelected((prev) => {
-      const next = new Map(prev);
-      next.set(lineIndex, game);
-      return next;
-    });
-  }, []);
+  const handleResetSelection = useCallback(
+    (lineId: string) => {
+      if (!manualRef.current.has(lineId)) return;
+      const next = new Map(manualRef.current);
+      next.delete(lineId);
+      replaceManual(next);
+    },
+    [replaceManual],
+  );
 
   const handleRetry = useCallback(
-    async (lineIndex: number) => {
-      const query = lines[lineIndex];
-      if (!query) return;
-
-      setResults((prev) => {
-        const next = new Map(prev);
-        next.set(lineIndex, { status: "loading" });
-        return next;
-      });
-
-      try {
-        const games = await searchGame(query);
-        setResults((prev) => {
-          const next = new Map(prev);
-          if (games.length > 0) {
-            next.set(lineIndex, { status: "found", games });
-            cacheRef.current.set(query, {
-              result: { status: "found", games },
-              selected: games[0],
-            });
-            setSelected((sel) => {
-              const s = new Map(sel);
-              if (!s.has(lineIndex)) s.set(lineIndex, games[0]);
-              return s;
-            });
-          } else {
-            next.set(lineIndex, { status: "not-found" });
-            cacheRef.current.set(query, { result: { status: "not-found" } });
-          }
-          return next;
-        });
-      } catch (err: unknown) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        if (err instanceof TurnstileError) {
-          setIsVerified(false);
-          setSearchPending(true);
-          return;
-        }
-        setResults((prev) => {
-          const next = new Map(prev);
-          next.set(lineIndex, {
-            status: "error",
-            message: err instanceof Error ? err.message : "Unknown error",
-          });
-          return next;
-        });
+    (lineId: string) => {
+      const config = runtimeRef.current;
+      if (!config || !config.configured) {
+        setGlobalError("搜索服务配置不完整，暂时不可用。");
+        return;
       }
+      const state = statesRef.current.get(lineId);
+      if (!state || state.status === "loading") return;
+      if (!verifiedRef.current) {
+        pendingTargetRef.current = new Set([lineId]);
+        setSearchPending(true);
+        return;
+      }
+      startSearch(new Set([lineId]));
     },
-    [lines],
+    [startSearch],
   );
-
-  const bbcode = useMemo(
-    () => computeBbcode(lines, selected),
-    [lines, selected],
-  );
-
-  const isSearching = useMemo(
-    () =>
-      lines.length > 0 &&
-      Array.from(results.values()).some((r) => r.status === "loading"),
-    [results, lines.length],
-  );
-
-  const handleVerify = useCallback(async (token: string) => {
-    setVerifying(true);
-    const ok = await verifyTurnstile(token);
-    if (ok) {
-      setIsVerified(true);
-      setSearchPending(false);
-      setSearchTrigger((n) => n + 1);
-    }
-    setVerifying(false);
-  }, []);
 
   const handleSearch = useCallback(() => {
-    if (lines.length === 0) return;
-    if (!isVerified) {
-      setSearchPending(true);
-    } else {
-      setSearchTrigger((n) => n + 1);
+    const config = runtimeRef.current;
+    if (!config) {
+      setGlobalError("正在检查搜索服务配置，请稍后再试。");
+      return;
     }
-  }, [lines.length, isVerified]);
+    if (!config.configured) {
+      setGlobalError("搜索服务配置不完整，暂时不可用。");
+      return;
+    }
+    const invalid = validateLineInputs(linesRef.current, config.limits);
+    if (invalid) {
+      setGlobalError(invalid);
+      return;
+    }
+    if (linesRef.current.length === 0) return;
+    if (!verifiedRef.current) {
+      pendingTargetRef.current = null;
+      setSearchPending(true);
+      return;
+    }
+    pendingTargetRef.current = null;
+    startSearch();
+  }, [startSearch]);
+
+  const handleVerify = useCallback(
+    async (token: string) => {
+      setVerifying(true);
+      try {
+        await verifyTurnstile(token);
+        updateVerified(true);
+        setSearchPending(false);
+        setGlobalError(null);
+        const targets = pendingTargetRef.current;
+        pendingTargetRef.current = null;
+        startSearch(targets ?? undefined);
+      } catch (error: unknown) {
+        updateVerified(false);
+        setSearchPending(false);
+        const message =
+          error instanceof ApiError
+            ? error.message
+            : "人机验证失败，请重新点击搜索并再次验证。";
+        setGlobalError(message);
+      } finally {
+        setVerifying(false);
+      }
+    },
+    [startSearch, updateVerified],
+  );
+
+  const validationError = useMemo(
+    () =>
+      runtimeConfig ? validateLineInputs(lines, runtimeConfig.limits) : null,
+    [lines, runtimeConfig],
+  );
+  const isSearching = useMemo(
+    () =>
+      Array.from(lineStates.values()).some((state) => state.status === "loading"),
+    [lineStates],
+  );
+  const hasResults = useMemo(
+    () =>
+      lines.some((line) => {
+        const state = lineStates.get(line.id);
+        return Boolean(state && state.status !== "idle");
+      }),
+    [lines, lineStates],
+  );
+  const bbcode = useMemo(
+    () => computeBbcodeForLines(lines, lineStates, manualSelections),
+    [lines, lineStates, manualSelections],
+  );
+  const summary = useMemo(
+    () => summarizeSelections(lines, lineStates, manualSelections),
+    [lines, lineStates, manualSelections],
+  );
+  const configUnavailable =
+    runtimeConfig !== null && !runtimeConfig.configured;
 
   return (
     <div className="max-w-2xl mx-auto w-full space-y-6 px-4 pb-12">
-      {/* Header */}
       <header className="text-center pt-8 pb-2">
         <h1 className="text-2xl font-bold text-steam-text tracking-tight">
           Steam Name Matcher
         </h1>
         <p className="mt-1 text-sm text-steam-text-muted">
-          Paste game names below, one per line, to generate Steam store bbcode
-          links
+          每行粘贴一个游戏名；支持去价格、批量搜索、逐行手选，并生成 Steam
+          BBCode 链接。
         </p>
       </header>
 
-      {/* Global error banner */}
-      {globalError && (
-        <div className="bg-steam-error/10 border border-steam-error/30 rounded-lg px-4 py-3 text-sm text-steam-error">
-          Backend unreachable: {globalError}. Check BACKEND_URL.
+      {configUnavailable && (
+        <div
+          role="alert"
+          className="rounded-lg border border-steam-error/30 bg-steam-error/10 px-4 py-3 text-sm text-steam-error"
+        >
+          搜索服务配置不完整，暂时不可用。请联系站点管理员检查人机验证、会话和内部
+          API 配置。
         </div>
       )}
 
-      {/* Input */}
+      {globalError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-steam-error/30 bg-steam-error/10 px-4 py-3 text-sm text-steam-error"
+        >
+          {globalError}
+        </div>
+      )}
+
+      {validationError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-steam-warning/30 bg-steam-warning/10 px-4 py-3 text-sm text-steam-warning"
+        >
+          {validationError}
+        </div>
+      )}
+
       <div>
         <textarea
+          aria-label="游戏名称，每行一个"
           value={rawText}
-          onChange={(e) => setRawText(e.target.value)}
-          placeholder={"Counter-Strike 2\nPortal\nHalf-Life\n..."}
-          rows={6}
+          onChange={handleTextChange}
+          placeholder={"Counter-Strike 2\nPortal 2\nPortal 2 15r\n..."}
+          rows={7}
+          spellCheck={false}
           className="w-full bg-steam-surface border border-white/10 rounded-lg p-3
                      text-steam-text placeholder:text-steam-text-muted/50
                      focus:outline-none focus:ring-2 focus:ring-steam-accent/50 focus:border-steam-accent/30
-                     resize-y text-sm leading-relaxed
-                     transition-shadow"
+                     resize-y text-sm leading-relaxed transition-shadow"
         />
-        <div className="flex items-center justify-between mt-1.5">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="text-xs text-steam-text-muted">
               {lines.length > 0
-                ? `${lines.length} game${lines.length > 1 ? "s" : ""} detected`
-                : "Enter game names above"}
+                ? `检测到 ${lines.length} 行`
+                : "请在上方输入游戏名称"}
             </span>
             <label className="flex items-center gap-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={stripPrices}
-                onChange={(e) => setStripPrices(e.target.checked)}
+                onChange={(event) =>
+                  handleToggleStripPrices(event.target.checked)
+                }
                 className="w-3.5 h-3.5 rounded border-steam-text-muted/40
-                           bg-steam-bg accent-steam-accent
-                           cursor-pointer"
+                           bg-steam-bg accent-steam-accent cursor-pointer"
               />
               <span className="text-xs text-steam-text-muted hover:text-steam-text transition-colors">
-                Strip prices
+                去价格
               </span>
             </label>
+            {runtimeConfig && (
+              <span className="text-[11px] text-steam-text-muted/80">
+                最多 {runtimeConfig.limits.maxLines} 行 · 每行最多{" "}
+                {runtimeConfig.limits.maxLineLength} 字符
+              </span>
+            )}
           </div>
           <button
+            type="button"
             onClick={handleSearch}
-            disabled={lines.length === 0 || isSearching}
+            disabled={
+              !runtimeConfig?.configured ||
+              lines.length === 0 ||
+              isSearching ||
+              Boolean(validationError)
+            }
             className="px-4 py-1.5 text-sm rounded-md transition-colors
                        bg-steam-accent/15 text-steam-accent border border-steam-accent/30
                        hover:bg-steam-accent/25 hover:border-steam-accent/50
                        disabled:opacity-30 disabled:cursor-not-allowed
                        active:scale-[0.97]"
           >
-            {isSearching ? "Searching..." : "Search"}
+            {isSearching ? "搜索中…" : "搜索"}
           </button>
         </div>
       </div>
 
-      {/* Turnstile — only show when user clicks Search while not verified */}
-      {searchPending && !isVerified && (
+      {searchPending && !isVerified && runtimeConfig?.configured && (
         <div className="bg-steam-surface/50 rounded-lg border border-steam-warning/20 p-4">
           <p className="text-sm text-steam-text mb-2">
-            {verifying
-              ? "Verifying..."
-              : "Complete verification to enable search"}
+            {verifying ? "正在验证…" : "请完成人机验证以启用搜索"}
           </p>
-          <TurnstileWidget onVerify={handleVerify} />
+          {runtimeConfig.siteKey && (
+            <TurnstileWidget
+              siteKey={runtimeConfig.siteKey}
+              onVerify={handleVerify}
+              onError={(message) => setGlobalError(message)}
+            />
+          )}
         </div>
       )}
 
-      {/* Results */}
-      {results.size > 0 && (
+      {hasResults && (
         <div className="space-y-1">
           <h2 className="text-sm font-medium text-steam-text-muted uppercase tracking-wider mb-2">
-            Results
+            结果
           </h2>
-          {lines.map((query, i) => (
-            <GameResultCard
-              key={`${query}-${i}`}
-              index={i}
-              query={query}
-              status={results.get(i) ?? { status: "idle" }}
-              selected={selected.get(i)}
-              onSelect={(game) => handleSelect(i, game)}
-              onRetry={() => handleRetry(i)}
-            />
-          ))}
+          {lines.map((line) => {
+            const state = lineStates.get(line.id);
+            return (
+              <GameResultCard
+                key={line.id}
+                line={line}
+                state={state}
+                display={getLineDisplay(
+                  line.id,
+                  state,
+                  manualSelections,
+                )}
+                onSelect={(appId) => handleSelect(line.id, appId)}
+                onConfirm={() => handleConfirm(line.id)}
+                onReset={() => handleResetSelection(line.id)}
+                onRetry={() => handleRetry(line.id)}
+              />
+            );
+          })}
         </div>
       )}
 
-      {/* BBCode Output */}
-      {results.size > 0 && <BbcodeOutput value={bbcode} />}
+      {hasResults && <BbcodeOutput value={bbcode} summary={summary} />}
     </div>
   );
 }
