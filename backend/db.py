@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+import time
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
@@ -19,7 +20,7 @@ import config
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 # Keep the old value until the indexed representation itself changes.  A
 # unified release that only adds an app_id index must not force a full FTS
 # rebuild on an existing database.
@@ -167,12 +168,14 @@ def init_db() -> None:
                 attempts      INTEGER NOT NULL DEFAULT 1,
                 first_seen    TEXT NOT NULL DEFAULT (datetime('now')),
                 last_attempt  TEXT NOT NULL DEFAULT (datetime('now')),
+                next_attempt_at INTEGER NOT NULL DEFAULT 0,
                 last_error    TEXT
             );
             """
         )
         _ensure_column(conn, "apps", "name_key", "TEXT")
         _ensure_column(conn, "app_localized_names", "name_key", "TEXT")
+        _ensure_column(conn, "pending_products", "next_attempt_at", "INTEGER NOT NULL DEFAULT 0")
         _backfill_exact_keys(conn)
         # The localized-name join is now served by app_id rather than one
         # query per candidate.  IF NOT EXISTS makes this migration repeatable.
@@ -858,6 +861,14 @@ def get_app_ids_after(cursor: int, limit: int) -> list[int]:
         conn.close()
 
 
+def _pending_retry_delay(attempts: int) -> int:
+    base = int(config.PENDING_PRODUCT_RETRY_BASE_SECONDS)
+    if base <= 0:
+        return 0
+    exponent = max(0, attempts - 2)
+    return int(min(base * (2**exponent), 6 * 3600))
+
+
 def record_pending_products(
     app_ids: Iterable[int],
     *,
@@ -895,16 +906,26 @@ def record_pending_products(
                 )
             else:
                 updated_attempts = int(row["attempts"]) + 1
+                next_attempt_at = int(time.time()) + _pending_retry_delay(
+                    updated_attempts
+                )
                 conn.execute(
                     """
                     UPDATE pending_products
                     SET attempts = ?,
                         change_number = COALESCE(?, change_number),
                         last_attempt = datetime('now'),
+                        next_attempt_at = ?,
                         last_error = ?
                     WHERE app_id = ?
                     """,
-                    (updated_attempts, change_number, error, app_id),
+                    (
+                        updated_attempts,
+                        change_number,
+                        next_attempt_at,
+                        error,
+                        app_id,
+                    ),
                 )
             attempts[app_id] = updated_attempts
         conn.commit()
@@ -948,8 +969,26 @@ def get_pending_product_ids(limit: int = 1000) -> list[int]:
             int(row[0])
             for row in conn.execute(
                 "SELECT app_id FROM pending_products "
-                "ORDER BY first_seen, app_id LIMIT ?",
+                "ORDER BY next_attempt_at, last_attempt, app_id LIMIT ?",
                 (max(1, int(limit)),),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def get_due_pending_product_ids(limit: int = 1000) -> list[int]:
+    """Return only queue entries whose backoff has elapsed, fairest first."""
+    conn = get_conn(readonly=True)
+    try:
+        now = int(time.time())
+        return [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT app_id FROM pending_products "
+                "WHERE next_attempt_at <= ? "
+                "ORDER BY next_attempt_at, last_attempt, app_id LIMIT ?",
+                (now, max(1, int(limit))),
             ).fetchall()
         ]
     finally:

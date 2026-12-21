@@ -657,6 +657,8 @@ def test_changelist_parks_persistent_missing_ids_and_retry_queue_drains_them(
     empty_catalog,
 ):
     empty_catalog.PENDING_PRODUCT_PARK_AFTER = 2
+    # This test drains immediately; production uses the default 60s backoff.
+    empty_catalog.PENDING_PRODUCT_RETRY_BASE_SECONDS = 0
     db.upsert_apps(
         [
             (400, "Old 400", {"english": "Old 400"}),

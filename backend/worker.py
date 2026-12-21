@@ -163,7 +163,7 @@ def main() -> None:
 
         try:
             pending_result = scheduler.retry_pending_products()
-            if pending_result.get("status") != "idle":
+            if pending_result.get("status") not in ("idle", "waiting"):
                 logger.info("Pending product compensation result: %s", pending_result)
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):

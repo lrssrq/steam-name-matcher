@@ -379,6 +379,7 @@ def reconcile_catalog(
     product_loader: Callable[[list[int], Any], dict] | None = None,
     force: bool = False,
     retries: int | None = None,
+    task_key: str | None = None,
 ) -> dict[str, Any]:
     """Compare existing app IDs against Steam again, resuming from a cursor.
 
@@ -388,18 +389,49 @@ def reconcile_catalog(
     """
     now = int(time.time())
     running = db.get_state("reconcile_running") == "1"
-    if not running:
+    current_task = db.get_state("reconcile_task_key")
+    start_new = False
+
+    if running:
+        if task_key is not None and current_task != task_key:
+            logger.info(
+                "Starting reconciliation task %s; discarding cursor %s of task %r",
+                task_key,
+                db.get_state("reconcile_cursor"),
+                current_task,
+            )
+            start_new = True
+            active_task = task_key
+        else:
+            active_task = (
+                task_key if task_key is not None else (current_task or "standard")
+            )
+            if current_task != active_task:
+                db.set_state("reconcile_task_key", active_task)
+            cursor = int(db.get_state("reconcile_cursor") or 0)
+            logger.info(
+                "Resuming catalog reconciliation task %s from app_id > %d",
+                active_task,
+                cursor,
+            )
+    else:
+        last_task = db.get_state("reconcile_last_task_key")
         last_completed = int(db.get_state("reconcile_last_completed_at") or 0)
+        if task_key is not None and last_task == task_key and last_completed > 0:
+            logger.info("Reconciliation task %s already completed; skipping", task_key)
+            return {"status": "skipped", "checked": 0, "changed": 0}
         required = db.get_state("reconcile_required") == "1"
         if not force and not required and now - last_completed < config.RECONCILE_INTERVAL_SECONDS:
             return {"status": "skipped", "checked": 0, "changed": 0}
+        start_new = True
+        active_task = task_key if task_key is not None else "standard"
+
+    if start_new:
         db.set_state("reconcile_running", "1")
         db.set_state("reconcile_cursor", "0")
         db.set_state("reconcile_started_at", str(now))
+        db.set_state("reconcile_task_key", active_task)
         cursor = 0
-    else:
-        cursor = int(db.get_state("reconcile_cursor") or 0)
-        logger.info("Resuming catalog reconciliation from app_id > %d", cursor)
 
     checked = 0
     changed = 0
@@ -424,6 +456,7 @@ def reconcile_catalog(
             )
         db.set_state("reconcile_running", "0")
         db.set_state("reconcile_required", "0")
+        db.set_state("reconcile_last_task_key", active_task)
         db.set_state("reconcile_last_completed_at", str(int(time.time())))
         db.set_state("last_reconcile_error", "")
         return {"status": "complete", "checked": checked, "changed": changed}
@@ -438,6 +471,7 @@ def reconcile_catalog(
 def _perform_force_refresh(
     client: Any = None,
     *,
+    task_key: str | None = None,
     product_loader: Callable[[list[int], Any], dict] | None = None,
     app_list_loader: Callable[[], Iterable[int]] | None = None,
     retries: int | None = None,
@@ -460,6 +494,7 @@ def _perform_force_refresh(
         product_loader=product_loader,
         force=True,
         retries=retries,
+        task_key=task_key,
     )
     return {"init": init_result, "reconcile": reconcile_result}
 
@@ -559,6 +594,7 @@ def check_changelist(
             )
             full_refresh_result = _perform_force_refresh(
                 client=client,
+                task_key=f"force:{target}",
                 product_loader=product_loader,
                 app_list_loader=app_list_loader,
                 retries=retries,
@@ -582,16 +618,28 @@ def check_changelist(
                     change_number=target,
                     error=str(exc),
                 )
-                max_attempts = max(attempts.values()) if attempts else 0
-                if max_attempts < config.PENDING_PRODUCT_PARK_AFTER:
+                unparked = [
+                    app_id
+                    for app_id in exc.missing_ids
+                    if attempts.get(app_id, 0)
+                    < config.PENDING_PRODUCT_PARK_AFTER
+                ]
+                if unparked:
+                    logger.warning(
+                        "Keeping old change_number: %d unresolved app IDs have "
+                        "not yet reached the per-app park threshold %d: %s",
+                        len(unparked),
+                        config.PENDING_PRODUCT_PARK_AFTER,
+                        _ids_preview(unparked),
+                    )
                     raise
                 parked_ids.extend(exc.missing_ids)
                 results = dict(exc.partial_results)
                 logger.warning(
-                    "Parked %d unresolved app IDs after %d attempts in durable "
-                    "pending_products queue: %s",
+                    "Parked %d unresolved app IDs (each reached the per-app "
+                    "threshold %d) in durable pending_products queue: %s",
                     len(exc.missing_ids),
-                    max_attempts,
+                    config.PENDING_PRODUCT_PARK_AFTER,
                     _ids_preview(exc.missing_ids),
                 )
             # IDs successfully resolved by this chunk (including explicit
@@ -672,9 +720,15 @@ def retry_pending_products(
     unavailable IDs are written/logged and removed.  This runs every worker
     cycle after normal changelist processing.
     """
-    pending_ids = db.get_pending_product_ids(config.CHUNK_SIZE)
+    pending_ids = db.get_due_pending_product_ids(config.CHUNK_SIZE)
     if not pending_ids:
-        return {"status": "idle", "checked": 0, "written": 0, "remaining": 0}
+        remaining = db.count_pending_products()
+        return {
+            "status": "idle" if remaining == 0 else "waiting",
+            "checked": 0,
+            "written": 0,
+            "remaining": remaining,
+        }
 
     change_raw = db.get_state("change_number")
     try:

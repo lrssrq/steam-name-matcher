@@ -51,6 +51,10 @@ STEAM_RETRY_BACKOFF_SECONDS = _float_env("STEAM_RETRY_BACKOFF_SECONDS", 1.0, 0.0
 # the durable pending_products queue and let the sync cursor move; the worker
 # retries the queue on subsequent cycles.
 PENDING_PRODUCT_PARK_AFTER = _int_env("PENDING_PRODUCT_PARK_AFTER", 3, 1, 100)
+# Failed compensation-queue retries back off exponentially from this base.
+PENDING_PRODUCT_RETRY_BASE_SECONDS = _int_env(
+    "PENDING_PRODUCT_RETRY_BASE_SECONDS", 60, 0, 3600
+)
 SYNC_INTERVAL_SECONDS = _float_env("SYNC_INTERVAL_SECONDS", 15.0, 1.0, 3600.0)
 RECONCILE_INTERVAL_SECONDS = _int_env(
     "RECONCILE_INTERVAL_SECONDS", 7 * 24 * 3600, 3600, 90 * 24 * 3600

@@ -154,7 +154,7 @@ print(json.dumps({
 PY
 ```
 
-预期：`ready == [True, "ready"]`、`schema_version == "3"`、旧库的 `fts_version`
+预期：`ready == [True, "ready"]`、`schema_version == "4"`、旧库的 `fts_version`
 仍为 `"2"` 且行数相等（仅在格式变化或校验失败时重建）、应用数/本地化名称数
 与备份报告一致或随同步合理增长、`init_status == "complete"`、
 `reconcile_last_completed_at` 已写入、`last_sync_error` 为空（`pending_products`

@@ -250,7 +250,12 @@ INTERNAL_API_TOKEN=第二条随机串
   即使旧 `.env` 保留 `1000` 也能工作，但建议改为 `200` 以获得更细的续跑粒度。
 - `PENDING_PRODUCT_PARK_AFTER=3`：无法解释的缺失 AppID 先重试，连续多次仍缺失
   时进入持久化补偿队列 `pending_products` 并允许游标继续；worker 每轮继续重试
-  队列。Steam 明确返回的 `unknown_appids` 会直接按不可用记录，不阻塞同步。
+  队列，并按 `next_attempt_at`、`last_attempt`、AppID 公平调度。阈值按每个 AppID
+  独立计算；`PENDING_PRODUCT_RETRY_BASE_SECONDS=60` 为反复失败项提供指数退避，
+  防止队首失败项饿死后续记录。Steam 明确返回的 `unknown_appids` 会直接按不可用
+  记录，不阻塞同步；VDF 解析失败会作为可重试缺失进入同一补偿流程，不会写成
+  “无名称”的不可用结果。强制全量刷新使用独立任务标识；新的强制任务不从旧的
+  中断断点继续，同一任务重试才续跑。
 - 其余限制默认值见 [`.env.example`](.env.example)；`RATE_LIMIT_QUERIES` 是
   “实际唯一查询数”，不是行数，应不小于 `SEARCH_BATCH_SIZE`。**不要提交 `.env`。**
 

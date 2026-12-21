@@ -278,6 +278,7 @@ def _get_product_info_batch(client, app_ids):
 
     apps = {}
     unknown_appids = set()
+    malformed_appids = set()
     while True:
         chunks = client.wait_event(
             job_id, timeout=config.STEAM_TIMEOUT, raises=True
@@ -286,6 +287,7 @@ def _get_product_info_batch(client, app_ids):
             raise SteamRequestError("PICS product request returned no response chunk")
         body = chunks[0].body
         for app in getattr(body, "apps", []):
+            app_id = int(app.appid)
             data = {}
             if getattr(app, "buffer", None):
                 try:
@@ -293,21 +295,27 @@ def _get_product_info_batch(client, app_ids):
                     data = decoded.get("appinfo", {}) if isinstance(decoded, dict) else {}
                 except Exception:
                     logger.warning(
-                        "Could not decode PICS app info for %s",
-                        getattr(app, "appid", None),
+                        "Could not decode PICS app info for %s; treating it as missing "
+                        "so the scheduler retries/queues it",
+                        app_id,
                         exc_info=True,
                     )
-                    data = {}
+                    malformed_appids.add(app_id)
+                    continue
             if not isinstance(data, dict):
                 data = {}
             data["_missing_token"] = bool(getattr(app, "missing_token", False))
-            apps[int(app.appid)] = data
+            apps[app_id] = data
         for app_id in getattr(body, "unknown_appids", []):
             unknown_appids.add(int(app_id))
         if not getattr(body, "response_pending", False):
             break
 
-    return {"apps": apps, "unknown_appids": unknown_appids}
+    return {
+        "apps": apps,
+        "unknown_appids": unknown_appids,
+        "malformed_appids": malformed_appids,
+    }
 
 
 def get_product_info(app_ids, client=None):
@@ -332,7 +340,9 @@ def get_product_info(app_ids, client=None):
             batch = ids[offset : offset + batch_size]
             info = _get_product_info_batch(client, batch)
             if not isinstance(info, dict) or (
-                "apps" not in info and "unknown_appids" not in info
+                "apps" not in info
+                and "unknown_appids" not in info
+                and "malformed_appids" not in info
             ):
                 raise SteamRequestError(
                     "PICS product info returned no apps payload for "
@@ -353,8 +363,20 @@ def get_product_info(app_ids, client=None):
                     logger.warning(
                         "Ignoring invalid unknown_appids entry %r", app_id_raw
                     )
+            malformed_ids = set()
+            for app_id_raw in info.get("malformed_appids") or []:
+                try:
+                    malformed_ids.add(int(app_id_raw))
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "Ignoring invalid malformed_appids entry %r", app_id_raw
+                    )
 
             for app_id in batch:
+                if app_id in malformed_ids:
+                    # Bad VDF is retryable/missing data, never "unavailable":
+                    # leave it out so it is retried and queued for compensation.
+                    continue
                 if app_id in unknown_ids:
                     # Steam explicitly reported this requested ID as unknown.
                     # It is an explained unavailability, not a missing page

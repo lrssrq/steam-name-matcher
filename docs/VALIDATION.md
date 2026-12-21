@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 107 passed（详见下方命令与覆盖） |
+| 后端 `pytest` | 111 passed（详见下方命令与覆盖） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
@@ -62,7 +62,12 @@ Set-Location ..
   重试只请求缺失 ID；明确不可用（返回空名称）不阻塞游标并记录
   `last_sync_unavailable_ids` 与计数；`force_full_update` /
   `force_full_app_update` 触发全量刷新和名称核对，成功后才推进编号；持续缺失
-  的 ID 在阈值后进入 `pending_products` 队列，由 `retry_pending_products()` 排空。
+  的 ID 在阈值后进入 `pending_products` 队列，由 `retry_pending_products()` 排空；
+  强制刷新任务断点隔离、按 AppID 独立停靠阈值、损坏 VDF 可重试/入队以及补偿
+  队列的公平退避调度。
+- `tests/test_sync_review.py`：第三轮验收提供的 4 个离线边界用例：强制刷新不复用
+  旧中断游标、补偿队列尾项最终获得处理、损坏 VDF 不得静默标为不可用、停靠阈值
+  按 AppID 独立判断。
 - `tests/test_worker.py`：在独立子进程启动真实 `worker.main()`（只替换联网的
   scheduler 调用），验证 worker 自身的日志/入口不会出现未定义名称、bootstrap
   与一个同步循环能完成，并检查 `service_ready=1`；另验证空目录即使

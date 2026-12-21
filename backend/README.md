@@ -54,12 +54,16 @@ worker 已完成迁移/初始化/核对（`service_ready=1` 且 schema 正确）
 | `change_number` | **已完整写入**的 PICS 变更窗口编号；失败批次不推进 |
 | `last_sync_attempt_at` / `last_sync_success_at` / `last_sync_result` / `last_sync_error` | 同步可观测性；`last_sync_error` 保留失败详情，成功清空 |
 | `last_sync_unavailable_ids` / `last_sync_parked_ids` | 明确不可用/无名称和已进入持久化补偿队列的 AppID（逗号分隔，最多记录 200 个） |
-| `reconcile_running` / `reconcile_cursor` / `reconcile_required` / `reconcile_last_completed_at` / `last_reconcile_error` | 全量改名核对的续跑游标与时间 |
+| `reconcile_running` / `reconcile_cursor` / `reconcile_required` / `reconcile_task_key` / `reconcile_last_task_key` / `reconcile_last_completed_at` / `last_reconcile_error` | 全量改名核对的续跑游标、任务标识与时间；新的强制刷新任务不复用旧任务的游标，同一任务失败重试才续跑 |
 
 `pending_products` 表保存无法解释、重试后仍缺失的 AppID（尝试次数、首次/最近
-尝试时间、最近错误、关联 change number）。worker 每轮在正常同步和核对之后调用
-`scheduler.retry_pending_products()` 排空队列；达到 `PENDING_PRODUCT_PARK_AFTER`
-后先把 ID 留在队列并允许游标继续，避免单个异常 AppID 永久阻塞更新。PICS 的
+尝试时间、下次重试时间、退避、最近错误、关联 change number）。worker 每轮在
+正常同步和核对之后调用 `scheduler.retry_pending_products()`，只选取已到期的
+记录并按 `next_attempt_at`、`last_attempt`、AppID 排序；失败项按
+`PENDING_PRODUCT_RETRY_BASE_SECONDS` 指数退避，避免队首饿死后续记录。每个 AppID
+独立累计尝试次数，全部缺失 ID 各自达到 `PENDING_PRODUCT_PARK_AFTER` 后才放行
+游标，避免一个 ID 的失败次数把其它 ID 提前带入补偿。VDF 解析失败的条目按缺失
+重试并进入补偿队列，不会标成不可用。PICS 的
 `force_full_update` / `force_full_app_update` 会触发全量应用列表刷新与既有名称
 核对，成功后才推进 `change_number`。原始 PICS 产品响应中的 `unknown_appids`
 会作为明确不可用项记录，不进入补偿队列。
