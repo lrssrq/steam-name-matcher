@@ -323,21 +323,80 @@ def initialize_catalog(
     db.set_state("init_status", "running")
     db.set_state("last_init_error", "")
     existing = db.get_all_app_ids()
+    parked_ids = db.get_parked_product_ids(config.PENDING_PRODUCT_PARK_AFTER)
     inserted = 0
+
+    def fetch_missing(missing_ids: list[int]) -> int:
+        """Fetch regular missing IDs strictly; let already-parked IDs try too.
+
+        Parked IDs are attempted so a recovered Steam response can refill them
+        and clear their compensation rows.  If they are still missing, they do
+        not block a non-empty catalog from becoming ready; background retries
+        keep draining the queue.  IDs below the parking threshold stay strict.
+        """
+        if not missing_ids:
+            return 0
+        written_here = 0
+        regular = [app_id for app_id in missing_ids if app_id not in parked_ids]
+        if regular:
+            try:
+                results = _fetch_complete_chunk(
+                    regular,
+                    client=client,
+                    product_loader=product_loader,
+                    retries=retries,
+                )
+            except IncompleteProductResponse as exc:
+                db.record_pending_products(exc.missing_ids, error=str(exc))
+                raise
+            written_here += _write_products(
+                results, clear_pending_ids=results.keys()
+            )
+            existing.update(int(app_id) for app_id in results)
+
+        parked_missing = [app_id for app_id in missing_ids if app_id in parked_ids]
+        if parked_missing:
+            try:
+                parked_results = _fetch_complete_chunk(
+                    parked_missing,
+                    client=client,
+                    product_loader=product_loader,
+                    retries=retries,
+                )
+            except IncompleteProductResponse as exc:
+                partial = exc.partial_results
+                if partial:
+                    written_here += _write_products(
+                        partial, clear_pending_ids=partial.keys()
+                    )
+                    existing.update(int(app_id) for app_id in partial)
+                # Account for still-missing parked IDs for this bootstrap pass;
+                # they remain in pending_products for the worker's background
+                # retry loop and are not fetched again as gap-backfill work.
+                existing.update(int(app_id) for app_id in exc.missing_ids)
+                logger.info(
+                    "Initialization skipping %d parked pending IDs still "
+                    "unavailable: %s",
+                    len(exc.missing_ids),
+                    _ids_preview(exc.missing_ids),
+                )
+            else:
+                written_here += _write_products(
+                    parked_results, clear_pending_ids=parked_results.keys()
+                )
+                existing.update(int(app_id) for app_id in parked_results)
+                logger.info(
+                    "Initialization recovered %d parked pending IDs",
+                    len(parked_missing),
+                )
+        return written_here
+
     try:
         for start in range(saved, total, config.CHUNK_SIZE):
             chunk = all_apps[start : start + config.CHUNK_SIZE]
             missing = [app_id for app_id in chunk if app_id not in existing]
             if missing:
-                results = _fetch_complete_chunk(
-                    missing,
-                    client=client,
-                    product_loader=product_loader,
-                    retries=retries,
-                )
-                written = _write_products(results)
-                inserted += written
-                existing.update(int(app_id) for app_id in results)
+                inserted += fetch_missing(missing)
             db.set_state("init_progress", min(start + len(chunk), total))
             logger.info("Catalog initialization progress: %d/%d", start + len(chunk), total)
 
@@ -347,11 +406,7 @@ def initialize_catalog(
         missing_all = [app_id for app_id in all_apps if app_id not in existing]
         for offset in range(0, len(missing_all), config.CHUNK_SIZE):
             chunk = missing_all[offset : offset + config.CHUNK_SIZE]
-            results = _fetch_complete_chunk(
-                chunk, client=client, product_loader=product_loader, retries=retries
-            )
-            inserted += _write_products(results)
-            existing.update(int(app_id) for app_id in results)
+            inserted += fetch_missing(chunk)
             logger.info(
                 "Catalog gap backfill: %d/%d",
                 min(offset + len(chunk), len(missing_all)),
@@ -447,7 +502,12 @@ def reconcile_catalog(
             results = _fetch_complete_chunk(
                 ids, client=client, product_loader=product_loader, retries=retries
             )
-            written = _write_products(results, change_number=None, only_if_changed=True)
+            written = _write_products(
+                results,
+                change_number=None,
+                only_if_changed=True,
+                clear_pending_ids=results.keys(),
+            )
             checked += len(ids)
             changed += written
             cursor = ids[-1]

@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 114 passed（详见下方命令与覆盖） |
+| 后端 `pytest` | 118 passed（详见下方命令与覆盖） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
@@ -71,6 +71,9 @@ Set-Location ..
 - `tests/test_sync_recovery.py`：第四轮验收提供的 3 个离线边界用例：初始化前先
   保存变更基线并在就绪前追赶初始化期间的新应用；补偿队列遇到整批超时也会更新
   退避而不饿死尾项；游戏写入失败时原有补偿记录不会被提前删除（同一事务回滚）。
+- `tests/test_sync_restart.py`：第五轮验收提供的 4 个跨进程/持久恢复用例：已达
+  放行阈值的补偿项在重启初始化时仍缺失也不阻塞非空目录就绪；中断后基线保留；
+  删除补偿记录失败时游戏写入整体回滚；初始化已恢复的补偿项会及时离开队列。
 - `tests/test_worker.py`：在独立子进程启动真实 `worker.main()`（只替换联网的
   scheduler 调用），验证 worker 自身的日志/入口不会出现未定义名称、bootstrap
   与一个同步循环能完成，并检查 `service_ready=1`；另验证空目录即使

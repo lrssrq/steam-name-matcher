@@ -74,3 +74,10 @@ PICS 变更编号，初始化中断后不会覆盖；全量初始化与核对完
 一次 `check_changelist()`，从保存的基线追赶初始化期间发生的变更。整批超时等
 请求异常也会更新补偿记录的退避，游戏数据写入与对应 `pending_products` 清理在
 同一个 `upsert_apps(..., clear_pending_ids=...)` 事务内完成。
+
+`initialize_catalog()` 会读取 `attempts >= PENDING_PRODUCT_PARK_AFTER` 的已放行
+补偿记录：每个块仍会尝试获取这些 ID，成功则写入并清队列；重试耗尽仍缺失时只
+记录日志并继续推进本次初始化，保留持久记录交给后台 `retry_pending_products()`
+按退避获取。未达到阈值的缺失 ID 仍严格抛出异常；初始化、名称核对、增量同步和
+补偿重试中所有成功写入路径都传入 `clear_pending_ids`，与游戏数据同事务提交。
+最终仍检查数据库至少有一个可搜索 App，空目录不会置为就绪。

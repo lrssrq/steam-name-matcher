@@ -1009,6 +1009,21 @@ def get_due_pending_product_ids(limit: int = 1000) -> list[int]:
         conn.close()
 
 
+def get_parked_product_ids(threshold: int) -> set[int]:
+    """IDs that already reached the parking threshold in an earlier cycle."""
+    conn = get_conn(readonly=True)
+    try:
+        return {
+            int(row[0])
+            for row in conn.execute(
+                "SELECT app_id FROM pending_products WHERE attempts >= ?",
+                (int(threshold),),
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+
+
 def count_pending_products() -> int:
     conn = get_conn(readonly=True)
     try:
