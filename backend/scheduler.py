@@ -291,6 +291,90 @@ def _write_products(
     )
 
 
+def _fetch_catalog_chunk(
+    app_ids: Iterable[int],
+    *,
+    client: Any = None,
+    product_loader: Callable[[list[int], Any], dict] | None = None,
+    retries: int | None = None,
+    allow_parked: bool = True,
+) -> tuple[dict, list[int]]:
+    """Fetch one catalog/name-reconciliation chunk with parked-ID isolation.
+
+    Regular (non-parked) IDs are always strict: omissions, timeouts and other
+    request failures propagate.  Already-parked IDs are attempted in a
+    separate batch so they can recover, but missing data or a timeout only
+    updates their backoff and returns them as deferred; a healthy catalog and
+    the rest of the chunk can still make progress.  ``allow_parked=False`` is
+    used by forced full refreshes, which keep strict completeness.
+    """
+    requested = list(dict.fromkeys(int(app_id) for app_id in app_ids))
+    if not requested:
+        return {}, []
+    if not allow_parked:
+        return (
+            _fetch_complete_chunk(
+                requested,
+                client=client,
+                product_loader=product_loader,
+                retries=retries,
+            ),
+            [],
+        )
+
+    parked_ids = db.get_parked_product_ids(config.PENDING_PRODUCT_PARK_AFTER)
+    regular = [app_id for app_id in requested if app_id not in parked_ids]
+    parked_requested = [app_id for app_id in requested if app_id in parked_ids]
+    results: dict[int, Any] = {}
+    deferred: list[int] = []
+
+    if regular:
+        results.update(
+            _fetch_complete_chunk(
+                regular,
+                client=client,
+                product_loader=product_loader,
+                retries=retries,
+            )
+        )
+    if parked_requested:
+        try:
+            results.update(
+                _fetch_complete_chunk(
+                    parked_requested,
+                    client=client,
+                    product_loader=product_loader,
+                    retries=retries,
+                )
+            )
+        except IncompleteProductResponse as exc:
+            if exc.partial_results:
+                results.update(exc.partial_results)
+            deferred.extend(int(app_id) for app_id in exc.missing_ids)
+            if deferred:
+                db.record_pending_products(deferred, error=str(exc))
+                logger.warning(
+                    "Parked batch still missing %d app IDs; keeping them queued "
+                    "with backoff: %s",
+                    len(deferred),
+                    _ids_preview(deferred),
+                )
+        except SteamRequestError as exc:
+            deferred.extend(int(app_id) for app_id in parked_requested)
+            db.record_pending_products(
+                deferred,
+                error=f"{type(exc).__name__}: {str(exc)[:300]}",
+            )
+            logger.warning(
+                "Parked batch request failed (%s); keeping %d app IDs queued "
+                "with backoff: %s",
+                exc,
+                len(deferred),
+                _ids_preview(deferred),
+            )
+    return results, deferred
+
+
 def initialize_catalog(
     client: Any = None,
     *,
@@ -323,72 +407,28 @@ def initialize_catalog(
     db.set_state("init_status", "running")
     db.set_state("last_init_error", "")
     existing = db.get_all_app_ids()
-    parked_ids = db.get_parked_product_ids(config.PENDING_PRODUCT_PARK_AFTER)
     inserted = 0
 
     def fetch_missing(missing_ids: list[int]) -> int:
-        """Fetch regular missing IDs strictly; let already-parked IDs try too.
-
-        Parked IDs are attempted so a recovered Steam response can refill them
-        and clear their compensation rows.  If they are still missing, they do
-        not block a non-empty catalog from becoming ready; background retries
-        keep draining the queue.  IDs below the parking threshold stay strict.
-        """
+        """Fetch missing IDs; parked failures become deferred, regular ones strict."""
         if not missing_ids:
             return 0
-        written_here = 0
-        regular = [app_id for app_id in missing_ids if app_id not in parked_ids]
-        if regular:
-            try:
-                results = _fetch_complete_chunk(
-                    regular,
-                    client=client,
-                    product_loader=product_loader,
-                    retries=retries,
-                )
-            except IncompleteProductResponse as exc:
-                db.record_pending_products(exc.missing_ids, error=str(exc))
-                raise
-            written_here += _write_products(
-                results, clear_pending_ids=results.keys()
+        try:
+            results, deferred = _fetch_catalog_chunk(
+                missing_ids,
+                client=client,
+                product_loader=product_loader,
+                retries=retries,
+                allow_parked=True,
             )
-            existing.update(int(app_id) for app_id in results)
-
-        parked_missing = [app_id for app_id in missing_ids if app_id in parked_ids]
-        if parked_missing:
-            try:
-                parked_results = _fetch_complete_chunk(
-                    parked_missing,
-                    client=client,
-                    product_loader=product_loader,
-                    retries=retries,
-                )
-            except IncompleteProductResponse as exc:
-                partial = exc.partial_results
-                if partial:
-                    written_here += _write_products(
-                        partial, clear_pending_ids=partial.keys()
-                    )
-                    existing.update(int(app_id) for app_id in partial)
-                # Account for still-missing parked IDs for this bootstrap pass;
-                # they remain in pending_products for the worker's background
-                # retry loop and are not fetched again as gap-backfill work.
-                existing.update(int(app_id) for app_id in exc.missing_ids)
-                logger.info(
-                    "Initialization skipping %d parked pending IDs still "
-                    "unavailable: %s",
-                    len(exc.missing_ids),
-                    _ids_preview(exc.missing_ids),
-                )
-            else:
-                written_here += _write_products(
-                    parked_results, clear_pending_ids=parked_results.keys()
-                )
-                existing.update(int(app_id) for app_id in parked_results)
-                logger.info(
-                    "Initialization recovered %d parked pending IDs",
-                    len(parked_missing),
-                )
+        except IncompleteProductResponse as exc:
+            db.record_pending_products(exc.missing_ids, error=str(exc))
+            raise
+        written_here = _write_products(results, clear_pending_ids=results.keys())
+        existing.update(int(app_id) for app_id in results)
+        # Deferred parked IDs stay pending for the background retry loop but
+        # count as accounted for this bootstrap's gap-backfill pass.
+        existing.update(int(app_id) for app_id in deferred)
         return written_here
 
     try:
@@ -499,9 +539,22 @@ def reconcile_catalog(
             ids = db.get_app_ids_after(cursor, config.CHUNK_SIZE)
             if not ids:
                 break
-            results = _fetch_complete_chunk(
-                ids, client=client, product_loader=product_loader, retries=retries
-            )
+            try:
+                results, deferred = _fetch_catalog_chunk(
+                    ids,
+                    client=client,
+                    product_loader=product_loader,
+                    retries=retries,
+                    # A routine name reconciliation preserves old rows for already
+                    # parked IDs.  Steam-requested forced refreshes stay complete.
+                    allow_parked=not force,
+                )
+            except IncompleteProductResponse as exc:
+                # Strict for this attempt, but accumulate the per-ID attempts so
+                # a persistently missing regular row can eventually be parked
+                # when its threshold is reached on a later reconciliation.
+                db.record_pending_products(exc.missing_ids, error=str(exc))
+                raise
             written = _write_products(
                 results,
                 change_number=None,
@@ -518,6 +571,12 @@ def reconcile_catalog(
                 changed,
                 cursor,
             )
+            if deferred:
+                logger.info(
+                    "Catalog reconciliation deferred %d parked app IDs: %s",
+                    len(deferred),
+                    _ids_preview(deferred),
+                )
         db.set_state("reconcile_running", "0")
         db.set_state("reconcile_required", "0")
         db.set_state("reconcile_last_task_key", active_task)
@@ -698,11 +757,12 @@ def check_changelist(
         for start in range(0, len(apps), config.CHUNK_SIZE):
             chunk = apps[start : start + config.CHUNK_SIZE]
             try:
-                results = _fetch_complete_chunk(
+                results, deferred = _fetch_catalog_chunk(
                     chunk,
                     client=client,
                     product_loader=product_loader,
                     retries=retries,
+                    allow_parked=True,
                 )
             except IncompleteProductResponse as exc:
                 attempts = db.record_pending_products(
@@ -734,6 +794,8 @@ def check_changelist(
                     config.PENDING_PRODUCT_PARK_AFTER,
                     _ids_preview(exc.missing_ids),
                 )
+            else:
+                parked_ids.extend(deferred)
             unavailable_ids.extend(
                 app_id
                 for app_id in chunk

@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 118 passed（详见下方命令与覆盖） |
+| 后端 `pytest` | 122 passed（详见下方命令与覆盖） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
@@ -74,6 +74,9 @@ Set-Location ..
 - `tests/test_sync_restart.py`：第五轮验收提供的 4 个跨进程/持久恢复用例：已达
   放行阈值的补偿项在重启初始化时仍缺失也不阻塞非空目录就绪；中断后基线保留；
   删除补偿记录失败时游戏写入整体回滚；初始化已恢复的补偿项会及时离开队列。
+- `tests/test_parked_boundaries.py`：第六轮验收提供的 4 个边界用例：已放行
+  AppID 的独立请求超时不阻塞健康目录启动、定期名称核对保留已放行异常项旧值并
+  更新其余游戏、所有 AppID 均已放行但数据库为空时仍不得就绪、未达阈值严格拦截。
 - `tests/test_worker.py`：在独立子进程启动真实 `worker.main()`（只替换联网的
   scheduler 调用），验证 worker 自身的日志/入口不会出现未定义名称、bootstrap
   与一个同步循环能完成，并检查 `service_ready=1`；另验证空目录即使

@@ -75,9 +75,12 @@ PICS 变更编号，初始化中断后不会覆盖；全量初始化与核对完
 请求异常也会更新补偿记录的退避，游戏数据写入与对应 `pending_products` 清理在
 同一个 `upsert_apps(..., clear_pending_ids=...)` 事务内完成。
 
-`initialize_catalog()` 会读取 `attempts >= PENDING_PRODUCT_PARK_AFTER` 的已放行
-补偿记录：每个块仍会尝试获取这些 ID，成功则写入并清队列；重试耗尽仍缺失时只
-记录日志并继续推进本次初始化，保留持久记录交给后台 `retry_pending_products()`
-按退避获取。未达到阈值的缺失 ID 仍严格抛出异常；初始化、名称核对、增量同步和
-补偿重试中所有成功写入路径都传入 `clear_pending_ids`，与游戏数据同事务提交。
-最终仍检查数据库至少有一个可搜索 App，空目录不会置为就绪。
+`_fetch_catalog_chunk()` 统一处理全量初始化、普通定期名称核对及增量同步的
+批次：先严格获取未达到阈值的普通 ID，再把 `attempts >=
+PENDING_PRODUCT_PARK_AFTER` 的已放行 ID 放入独立批次尝试。已放行批次仍缺失或
+`SteamRequestError` 超时时，只累计尝试次数、设置退避并返回 deferred，保留原
+数据与补偿记录，其余普通游戏照常写入和推进；`allow_parked=False`（Steam 强制
+全量刷新）保持完整性的严格要求。未达到阈值的缺失 ID 仍严格抛出异常；初始化、
+名称核对、增量同步和补偿重试中所有成功写入路径都传入 `clear_pending_ids`，
+与游戏数据同事务提交。最终仍检查数据库至少有一个可搜索 App，空目录不会置为
+就绪。
