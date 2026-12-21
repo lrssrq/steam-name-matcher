@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 80 passed（详见下方命令与覆盖） |
+| 后端 `pytest` | 81 passed（详见下方命令与覆盖） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
@@ -54,6 +54,10 @@ Set-Location ..
   PICS 部分批次写入成功后失败时 `change_number` 保持原值，重试相同窗口成功且
   改名落库；请求失败/成功但无变化/恢复后的明确区分；全量改名核对游标续跑、
   不重复拉取已完成批次、保留 change number、成功后按间隔跳过。
+- `tests/test_worker.py`：在独立子进程启动真实 `worker.main()`（只替换联网的
+  scheduler 调用），验证 worker 自身的日志/入口不会出现未定义名称、bootstrap
+  与一个同步循环能完成，并检查 `service_ready=1`。这个回归用例覆盖了部署时发现
+  的 `worker.py` 缺少 `logger` 定义问题。
 - `tests/test_contract.py`：5 个共享样例通过对应 JSON Schema；OpenAPI 公共/内部
   路由与认证声明；真实 Flask 单行/批量响应通过共享 Schema。
 - `tests/test_deploy_config.py`：仅 3 个服务；只有 web 发布 loopback 端口；api 无

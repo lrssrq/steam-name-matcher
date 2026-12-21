@@ -17,6 +17,8 @@ import config  # noqa: E402
 import db  # noqa: E402
 import scheduler  # noqa: E402
 
+logger = logging.getLogger(__name__)
+
 
 def _inspect_and_mark_not_ready() -> dict:
     """Read prior metadata and clear readiness before any migration begins."""
