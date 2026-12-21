@@ -137,28 +137,303 @@ Set-Location backend
 `TRUST_PROXY=false`，然后在 `frontend/` 运行 `npm run dev`。Turnstile 仍要求
 配置有效 site/secret；不配置时服务会关闭搜索（这是预期的 fail-closed）。
 
-## Docker Compose 部署（目标服务器）
+## 全新服务器部署（Docker Compose + Nginx + HTTPS）
 
-1. 准备服务器目录、正式域名、TLS、Turnstile（为正式主机名创建 widget）。
-2. `cp .env.example .env`，填写所有空白的必填值；用 `openssl rand -hex 32`
-   分别生成 `SESSION_SECRET` 和 `INTERNAL_API_TOKEN`。**不要提交 `.env`。**
-3. `docker compose build && docker compose up -d`。只有 `127.0.0.1:3000`
-   （或 `.env` 里的 `WEB_PORT`）发布到宿主机；在宿主机反代到它。
-4. 按 [`deploy/nginx/steam-namer-matcher.conf`](deploy/nginx/steam-namer-matcher.conf)
-   配置 HTTPS 反向代理（替换域名/证书；文件放在 `/etc/nginx/conf.d/` 时自带的
-   `limit_req_zone` 位于 http 上下文）。
-5. 首次/迁移前按 [`deploy/OPERATIONS.md`](deploy/OPERATIONS.md) 做在线一致性备份、
-   隔离卷演练、计数核对和真实 Turnstile 验收；不要直接切换生产。
+下面以 **Ubuntu 24.04、独立域名 `matcher.example.com`、部署目录
+`/srv/steam-namer-matcher`、以有 sudo 权限的普通用户执行**为例。服务器上不需要
+安装 Python 或 Node.js，构建和运行都在 Docker 镜像内。
 
-Compose 显式设置 API/worker 共享 `DATABASE=/data/steam_names.db`。数据只存在
-`catalog-data` 命名卷；重建容器不会丢失，`docker compose down -v` 会删卷，除非
-明确要清空隔离副本，否则不要加 `-v`。环境变量说明见
-[`.env.example`](.env.example)。
+### 1. 准备域名、防火墙与 Turnstile
+
+1. 把域名的 A/AAAA 记录指向服务器公网 IP，并确认解析生效：
+
+   ```bash
+   dig +short matcher.example.com
+   ```
+
+2. 云安全组或主机防火墙只放行 SSH、HTTP、HTTPS：
+
+   ```bash
+   # 如果系统使用 ufw（Ubuntu 通常默认安装）；否则直接在云安全组设置
+   sudo ufw allow OpenSSH
+   sudo ufw allow 80/tcp
+   sudo ufw allow 443/tcp
+   sudo ufw enable
+   ```
+
+   云厂商的安全组也要只放行 22/80/443；**不要把 3000 或 5000 开放给公网**。
+
+3. 在 Cloudflare 控制台为正式主机名创建一个 Turnstile widget，记下 site key
+   和 secret key。`www` 和根域名都要使用时，需要把两个 hostname 都加入 widget，
+   并在 `.env` 的 `TURNSTILE_EXPECTED_HOSTNAME` 中用逗号分隔。
+   第一次部署建议 DNS 只做解析（灰云）。如果开启橙云代理，Nginx 的
+   `X-Real-IP` 会变成 Cloudflare 边缘节点地址；要按真实访客限流，必须在 Nginx
+   配置 Cloudflare 可信网段的 `real_ip`，否则按来源限流会不准确。
+
+### 2. 安装 Docker Engine、Compose v2、Nginx 和 Certbot
+
+Ubuntu 24.04 可直接使用系统仓库的 Docker 包：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git nginx certbot \
+  docker.io docker-compose-v2
+sudo systemctl enable --now docker nginx
+sudo usermod -aG docker "$USER"
+```
+
+`usermod` 之后退出 SSH 再重新登录，然后确认：
+
+```bash
+docker --version
+docker compose version
+```
+
+其他发行版请按 Docker 官方文档安装 Docker Engine 和 Compose 插件（包名可能是
+`docker-ce`、`docker-compose-plugin`）。
+
+### 3. 获取代码（私有仓库）
+
+Linux 服务器推荐给这个私有仓库添加只读 SSH deploy key，不要使用账号密码或把
+token 写进 URL：
+
+```bash
+ssh-keygen -t ed25519 -C "steam-namer-matcher deploy"
+cat ~/.ssh/id_ed25519.pub
+```
+
+把公钥添加到 GitHub 仓库的 **Settings → Deploy keys**（只读即可），然后：
+
+```bash
+sudo mkdir -p /srv/steam-namer-matcher
+sudo chown "$USER":"$USER" /srv/steam-namer-matcher
+git clone git@github.com:lrssrq/steam-namer-matcher.git /srv/steam-namer-matcher
+cd /srv/steam-namer-matcher
+```
+
+如果改用 HTTPS clone，请使用 GitHub 的凭据流程或个人访问令牌认证。不要把
+`.env`、token、私钥提交进仓库。全新部署只需检出 `main`；历史标签
+`legacy-backend`、`legacy-frontend` 只用于追溯旧提交。
+
+### 4. 配置环境变量
+
+```bash
+cd /srv/steam-namer-matcher
+cp .env.example .env
+chmod 600 .env
+openssl rand -hex 32   # 作为 SESSION_SECRET
+openssl rand -hex 32   # 作为 INTERNAL_API_TOKEN
+nano .env
+```
+
+必须填好下面 5 个空白必填值（不要带引号）：
+
+```dotenv
+TURNSTILE_SITE_KEY=你的Turnstile站点密钥
+TURNSTILE_SECRET_KEY=你的Turnstile服务端密钥
+TURNSTILE_EXPECTED_HOSTNAME=matcher.example.com
+SESSION_SECRET=第一条随机串
+INTERNAL_API_TOKEN=第二条随机串
+```
+
+要点：
+
+- `TURNSTILE_EXPECTED_HOSTNAME` 只填**裸主机名**，不能带 `https://`、端口或路径。
+- `SESSION_SECRET`、`INTERNAL_API_TOKEN` 必须各自独立且不少于 32 个字符。
+- 海外服务器默认 `USE_PROXY=false`；只有服务器访问 Steam 确实需要代理时，才设
+  `USE_PROXY=true` 并配置 `HTTP_PROXY`。
+- `DATABASE=/data/steam_names.db` 已由 Compose 固定为 API 与 worker 的共享卷路径，
+  无需在 `.env` 改相对路径。
+- 其余限制默认值见 [`.env.example`](.env.example)；`RATE_LIMIT_QUERIES` 是
+  “实际唯一查询数”，不是行数，应不小于 `SEARCH_BATCH_SIZE`。**不要提交 `.env`。**
+
+### 5. 分阶段启动：先 worker，再 api / web
+
+先确认 Compose 能正确展开变量，并构建两个镜像：
+
+```bash
+docker compose config --quiet
+docker compose build --pull
+```
+
+只启动唯一的写入者 `worker`：
+
+```bash
+docker compose up -d worker
+docker compose logs -f --tail=100 worker
+```
+
+按 `Ctrl+C` 只会退出日志跟随，不会停止 worker。首次初始化要拉取完整 Steam 应用
+目录，可能需要较长时间；日志出现 `Catalog initialization progress`，最后出现
+`Worker bootstrap complete`。在另一个终端确认：
+
+```bash
+docker compose ps
+docker compose exec -T worker python -c "import db; print(db.readiness())"
+```
+
+期望输出 `(True, 'ready')`。如果 Steam 网络暂时失败，worker 会记录错误并自动
+重试；`init_progress` 保存在共享卷中，重启后会续跑。不要删除卷，也不要手工把
+`service_ready` 改成 1。
+
+确认 worker 健康后再启动 Flask 内部 API 和 Next.js 网页：
+
+```bash
+docker compose up -d api web
+docker compose ps
+curl -sS http://127.0.0.1:3000/api/session
+```
+
+`/api/session` 应返回 `"configured": true`、`"verified": false`，并包含 Turnstile
+`siteKey` 与限制值。`web` 会等待 `api` 的 `/ready` 健康检查通过；worker 没完成
+初始化时，`api /ready` 返回 503 `not_ready`，web 不会对外开放，这是预期行为。
+
+Compose 的三个服务分工：
+
+| 服务 | 启动命令 | 说明 |
+|---|---|---|
+| `worker` | `python -u worker.py` | 唯一写入者：迁移、初始化、补缺、改名核对、定时 PICS 同步 |
+| `api` | `sh start.sh` | Flask 内部 API，只有 Compose 网络的 `expose: 5000`，没有发布端口 |
+| `web` | 独立 Node 镜像 | Next.js standalone，唯一发布到 `127.0.0.1:${WEB_PORT}` 的服务 |
+
+### 6. 配置 Nginx、HTTPS 与续期
+
+将示例中的 `matcher.example.com` 换成正式域名后申请证书，再启用反代：
+
+```bash
+DOMAIN=matcher.example.com
+cd /srv/steam-namer-matcher
+
+sudo systemctl stop nginx
+sudo certbot certonly --standalone -d "$DOMAIN"
+sudo systemctl start nginx
+
+sudo cp deploy/nginx/steam-namer-matcher.conf \
+  /etc/nginx/conf.d/steam-namer-matcher.conf
+sudo sed -i "s/matcher\.example\.com/${DOMAIN}/g" \
+  /etc/nginx/conf.d/steam-namer-matcher.conf
+
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+示例文件应放在 `/etc/nginx/conf.d/`（处于 Nginx 的 `http {}` 上下文），文件自带
+`limit_req_zone` / `limit_conn_zone`，并：
+
+- 将 HTTP 跳到 HTTPS；
+- 显式覆盖 `X-Real-IP $remote_addr` 供应用限流使用，不透传客户端伪造头；
+- 只反代到 `127.0.0.1:3000` 的 Next.js，不暴露 Python 5000；
+- 使用兼容 Ubuntu 24.04 自带 Nginx 1.24 的 `listen 443 ssl http2` 写法。
+
+配置 Certbot 续期后自动重载 Nginx：
+
+```bash
+printf '%s\n' '#!/bin/sh' 'systemctl reload nginx' | \
+  sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh >/dev/null
+sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+sudo certbot renew --dry-run
+```
+
+如果 `WEB_PORT` 不是默认的 3000，还要同步修改示例配置里的 upstream 地址。
+
+### 7. 上线验收
+
+**未验证的公开请求必须被拒绝：**
+
+```bash
+DOMAIN=matcher.example.com   # 改成你的正式域名
+curl -i -X POST "https://${DOMAIN}/api/search/batch" \
+  -H 'Content-Type: application/json' \
+  --data '{"items":[{"id":"a","query":"Portal 2","stripPrices":true}]}'
+```
+
+没有 Turnstile 会话时应返回 HTTP 403，错误码为 `verification_required`，而不是
+可搜索的结果。
+
+**浏览器走真实流程：**
+
+1. 打开 `https://matcher.example.com`，输入 `Portal 2`、`Portal 2 15`、
+   `Portal 2 15r`，勾选“去价格”并搜索；
+2. 按提示完成真实 Turnstile；
+3. 三行都应显示绿色“精确”，App ID 为 `620`，后两行应显示识别到的价格
+   `15`、`15r`；
+4. 输入 `Cyberpunk 2077` 应为绿色“精确”、App ID 为 `1091500`，且不被去价格；
+5. 两行相同名称分别手选不同候选，在上方插入一行，确认 BBCode 的每个 App ID
+   仍对应各自手选；黄色待复查行参与复制，未匹配行不生成链接；
+6. 输入不存在的名称应显示红色“未匹配”而不是请求失败；
+7. 等待约 30 秒让会话过期后再搜索，应重新出现 Turnstile；验证后已完成/已手选
+   结果保留，只重试未完成项；
+8. 如果临时调低限流值，429 时应提示等待秒数并保留已经选择的结果。
+
+**端口隔离和日志：**
+
+```bash
+ss -ltnp | grep -E ':(80|443|3000|5000)\b'
+# 应只看到 80/443 由 Nginx 监听，3000 绑定在 127.0.0.1；不能有公网 5000。
+
+# 从自己的电脑执行：应连接失败或被拒绝
+curl --max-time 5 http://服务器公网IP:5000/health
+curl --max-time 5 http://服务器公网IP:3000/api/session
+
+cd /srv/steam-namer-matcher
+docker compose logs --tail=100 worker api web
+```
+
+### 8. 上线后的备份与升级
+
+首次初始化稳定后配置每日在线备份。下面的命令在 worker 容器内用 SQLite backup
+API 做一致性副本（对 WAL 安全），检查完整性和行数后再复制到宿主机：
+
+```bash
+cd /srv/steam-namer-matcher
+BACKUP="steam_names-$(date +%F).db"
+docker compose exec -T worker sh -c 'mkdir -p /data/backups'
+docker compose exec -T worker python backup_sqlite.py \
+  --source /data/steam_names.db \
+  --output "/data/backups/$BACKUP"
+mkdir -p ~/steam-backups
+docker compose cp "worker:/data/backups/$BACKUP" ~/steam-backups/
+docker compose exec -T worker rm "/data/backups/$BACKUP"
+```
+
+备份脚本会拒绝覆盖已有文件，并输出包含 `apps`、`localized_names` 和同步状态的
+JSON 报告。用 cron/systemd timer 定时执行，并定期把 `~/steam-backups` 复制到
+另一台机器或对象存储；不要只把备份留在 Docker 卷里。恢复、升级前核对和回滚
+步骤见 [运维手册](deploy/OPERATIONS.md)。
+
+**只更新网页**（同步 worker 继续运行，不要重建 worker）：
+
+```bash
+cd /srv/steam-namer-matcher
+docker compose up -d --no-deps --build web
+```
+
+**完整升级**（保留命名卷）：
+
+```bash
+cd /srv/steam-namer-matcher
+# 先做上面的在线备份
+git pull --ff-only
+docker compose build --pull
+docker compose up -d
+docker compose ps
+docker compose logs -f --tail=100 worker
+```
+
+worker 是唯一迁移和同步进程，**不要扩容 `worker` 为多个副本**，也不要另外运行
+`scheduler_daemon.py` 或手工执行 `init_db.py`（维护前先停 worker）。数据只存在
+Compose 的 `catalog-data` 命名卷中；重建容器不会丢失数据，但
+`docker compose down -v` 会删除卷，除非明确要清空隔离演练环境，否则不要加 `-v`。
 
 > 如果某台服务器曾用旧项目名 `steam-name-matcher` 启动过，改名会改变 Compose
 > 的默认项目名和卷名（`steam-namer-matcher_catalog-data`）。不要把新的空卷误当
 > 已有数据；先停写并按运维手册备份/恢复命名卷，或保留旧卷后再切换。全新服务器
-> 直接按本 README 部署即可。
+> 直接按本节从第 1 步部署即可。
+
+> 首次部署全新空库不需要“旧库迁移”。如果你要把已有旧生产库搬到新服务器，先不要
+> 按上面的空库流程启动 worker；按 [运维手册](deploy/OPERATIONS.md) 的备份与隔离
+> 卷恢复步骤，把一致性备份导入新卷并核对后再启动。不要直接复制正在使用的 SQLite
+> 文件。
 
 ## 接口与文档
 
