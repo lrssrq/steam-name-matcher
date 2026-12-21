@@ -381,6 +381,7 @@ def initialize_catalog(
     app_list_loader: Callable[[], Iterable[int]] | None = None,
     product_loader: Callable[[list[int], Any], dict] | None = None,
     retries: int | None = None,
+    allow_parked: bool = True,
 ) -> dict[str, Any]:
     """Initialize or resume the full catalog without interactive prompts.
 
@@ -419,7 +420,7 @@ def initialize_catalog(
                 client=client,
                 product_loader=product_loader,
                 retries=retries,
-                allow_parked=True,
+                allow_parked=allow_parked,
             )
         except IncompleteProductResponse as exc:
             db.record_pending_products(exc.missing_ids, error=str(exc))
@@ -489,6 +490,12 @@ def reconcile_catalog(
     now = int(time.time())
     running = db.get_state("reconcile_running") == "1"
     current_task = db.get_state("reconcile_task_key")
+    current_mode = db.get_state("reconcile_task_mode") or (
+        "force" if (current_task or "").startswith("force:") else "routine"
+    )
+    requested_mode = (
+        "force" if force or (task_key or "").startswith("force:") else "routine"
+    )
     start_new = False
 
     if running:
@@ -501,16 +508,36 @@ def reconcile_catalog(
             )
             start_new = True
             active_task = task_key
+            active_mode = requested_mode
+        elif requested_mode == "force" and current_mode != "force":
+            active_task = (
+                task_key if task_key is not None else (current_task or "standard")
+            )
+            logger.info(
+                "Escalating reconciliation task %s to strict force mode; "
+                "discarding cursor %s",
+                active_task,
+                db.get_state("reconcile_cursor"),
+            )
+            start_new = True
+            active_mode = "force"
         else:
             active_task = (
                 task_key if task_key is not None else (current_task or "standard")
             )
+            # The persisted task mode decides strictness, not this call's
+            # ``force`` argument.  A routine resume must never certify an
+            # incomplete forced task by skipping parked IDs.
+            active_mode = current_mode
             if current_task != active_task:
                 db.set_state("reconcile_task_key", active_task)
+            if db.get_state("reconcile_task_mode") != active_mode:
+                db.set_state("reconcile_task_mode", active_mode)
             cursor = int(db.get_state("reconcile_cursor") or 0)
             logger.info(
-                "Resuming catalog reconciliation task %s from app_id > %d",
+                "Resuming catalog reconciliation task %s (%s) from app_id > %d",
                 active_task,
+                active_mode,
                 cursor,
             )
     else:
@@ -524,12 +551,14 @@ def reconcile_catalog(
             return {"status": "skipped", "checked": 0, "changed": 0}
         start_new = True
         active_task = task_key if task_key is not None else "standard"
+        active_mode = requested_mode
 
     if start_new:
         db.set_state("reconcile_running", "1")
         db.set_state("reconcile_cursor", "0")
         db.set_state("reconcile_started_at", str(now))
         db.set_state("reconcile_task_key", active_task)
+        db.set_state("reconcile_task_mode", active_mode)
         cursor = 0
 
     checked = 0
@@ -545,9 +574,9 @@ def reconcile_catalog(
                     client=client,
                     product_loader=product_loader,
                     retries=retries,
-                    # A routine name reconciliation preserves old rows for already
-                    # parked IDs.  Steam-requested forced refreshes stay complete.
-                    allow_parked=not force,
+                    # The persisted task mode decides whether parked IDs may
+                    # be deferred.  Forced task resumes stay strict too.
+                    allow_parked=active_mode != "force",
                 )
             except IncompleteProductResponse as exc:
                 # Strict for this attempt, but accumulate the per-ID attempts so
@@ -580,6 +609,7 @@ def reconcile_catalog(
         db.set_state("reconcile_running", "0")
         db.set_state("reconcile_required", "0")
         db.set_state("reconcile_last_task_key", active_task)
+        db.set_state("reconcile_last_task_mode", active_mode)
         db.set_state("reconcile_last_completed_at", str(int(time.time())))
         db.set_state("last_reconcile_error", "")
         return {"status": "complete", "checked": checked, "changed": changed}
@@ -611,6 +641,9 @@ def _perform_force_refresh(
             app_list_loader=app_list_loader,
             product_loader=product_loader,
             retries=retries,
+            # Forced refresh is all-or-nothing in both phases, including IDs
+            # not yet present in the database (reconcile cannot see those).
+            allow_parked=False,
         )
     reconcile_result = reconcile_catalog(
         client=client,

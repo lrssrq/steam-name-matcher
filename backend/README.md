@@ -54,7 +54,7 @@ worker 已完成迁移/初始化/核对（`service_ready=1` 且 schema 正确）
 | `change_number` | **已完整写入**的 PICS 变更窗口编号；失败批次不推进 |
 | `last_sync_attempt_at` / `last_sync_success_at` / `last_sync_result` / `last_sync_error` | 同步可观测性；`last_sync_error` 保留失败详情，成功清空 |
 | `last_sync_unavailable_ids` / `last_sync_parked_ids` | 明确不可用/无名称和已进入持久化补偿队列的 AppID（逗号分隔，最多记录 200 个） |
-| `reconcile_running` / `reconcile_cursor` / `reconcile_required` / `reconcile_task_key` / `reconcile_last_task_key` / `reconcile_last_completed_at` / `last_reconcile_error` | 全量改名核对的续跑游标、任务标识与时间；新的强制刷新任务不复用旧任务的游标，同一任务失败重试才续跑 |
+| `reconcile_running` / `reconcile_cursor` / `reconcile_required` / `reconcile_task_key` / `reconcile_task_mode` / `reconcile_last_task_key` / `reconcile_last_task_mode` / `reconcile_last_completed_at` / `last_reconcile_error` | 全量改名核对的续跑游标、任务标识、持久化严格模式（`force`/`routine`）与时间；新的强制刷新任务不复用旧任务的游标，同一任务失败重试才续跑，恢复时由持久化模式而不是本次调用参数决定严格性 |
 
 `pending_products` 表保存无法解释、重试后仍缺失的 AppID（尝试次数、首次/最近
 尝试时间、下次重试时间、退避、最近错误、关联 change number）。worker 每轮在
@@ -84,3 +84,9 @@ PENDING_PRODUCT_PARK_AFTER` 的已放行 ID 放入独立批次尝试。已放行
 名称核对、增量同步和补偿重试中所有成功写入路径都传入 `clear_pending_ids`，
 与游戏数据同事务提交。最终仍检查数据库至少有一个可搜索 App，空目录不会置为
 就绪。
+
+`_perform_force_refresh()` 调用 `initialize_catalog(..., allow_parked=False)`，
+因此强制刷新在补缺阶段也不会跳过已放行但仍未入库的 ID；第二阶段的任务模式
+持久化为 `reconcile_task_mode=force`。普通 `reconcile_catalog()` 恢复这个未完成
+任务时沿用持久化的 force 模式并继续严格校验。只有两个阶段都完整成功，才写入
+`reconcile_last_task_key` 并允许 `check_changelist()` 推进变更编号。

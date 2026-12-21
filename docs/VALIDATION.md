@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 122 passed（详见下方命令与覆盖） |
+| 后端 `pytest` | 127 passed（详见下方命令与覆盖） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
@@ -77,6 +77,10 @@ Set-Location ..
 - `tests/test_parked_boundaries.py`：第六轮验收提供的 4 个边界用例：已放行
   AppID 的独立请求超时不阻塞健康目录启动、定期名称核对保留已放行异常项旧值并
   更新其余游戏、所有 AppID 均已放行但数据库为空时仍不得就绪、未达阈值严格拦截。
+- `tests/test_force_boundaries.py`：第七轮验收提供的 5 个强制刷新边界用例：
+  已放行但尚未入库的新 AppID 在强制刷新补缺阶段不得跳过、普通核对恢复未完成
+  强制任务时必须保持严格而不能提前推进编号、强制恢复完整成功后才推进并清理
+  补偿、普通请求超时保持编号、混合增量中健康项更新而已放行项延迟。
 - `tests/test_worker.py`：在独立子进程启动真实 `worker.main()`（只替换联网的
   scheduler 调用），验证 worker 自身的日志/入口不会出现未定义名称、bootstrap
   与一个同步循环能完成，并检查 `service_ready=1`；另验证空目录即使
