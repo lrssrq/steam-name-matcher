@@ -160,7 +160,11 @@ export default function GameMatcher() {
 
       for (const line of activeLines) {
         if (targets && !targets.has(line.id)) {
-          if (!nextStates.has(line.id)) {
+          // A targeted retry aborts any earlier batch.  Non-target rows that
+          // were still loading in that batch must not be left spinning with
+          // no request left to finish them.
+          const existing = nextStates.get(line.id);
+          if (!existing || existing.status === "loading") {
             nextStates.set(line.id, { status: "idle" });
           }
           continue;
