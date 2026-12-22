@@ -3,6 +3,8 @@
 完整配置、部署和匹配语义见[仓库根 README](../README.md) 与
 [`shared/README.md`](../shared/README.md)。
 
+需要 Node.js 20.9+（Next.js 16 的最低要求）。
+
 ```bash
 npm ci
 npm test          # Vitest + Testing Library，含真实组件交互

@@ -230,6 +230,14 @@ def init_db() -> None:
                     )
                     has_tables = True  # route through the common rejection below
         except sqlite3.DatabaseError as exc:
+            error_code = getattr(exc, "sqlite_errorcode", None)
+            primary_code = error_code & 0xFF if isinstance(error_code, int) else None
+            # Only SQLITE_NOTADB means "this is not a SQLite catalog".  BUSY,
+            # LOCKED, IOERR, CORRUPT and other SQLite failures must surface as
+            # themselves so the worker retries or reports the real cause rather
+            # than telling the operator to replace the volume.
+            if primary_code != sqlite3.SQLITE_NOTADB:
+                raise
             raise DatabaseFormatError(
                 "Unsupported or unreadable catalog database (not a valid SQLite "
                 "catalog); use a new empty volume. The existing file was not modified."

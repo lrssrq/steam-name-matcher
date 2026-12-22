@@ -35,6 +35,9 @@ worker 已完成目录初始化与核对（服务就绪标志为 1，数据库�
 - 其他任何已有数据库：抛出 `DatabaseFormatError`，不创建表、不修改字段、不改
   行或状态。worker 会明确记录错误并以退出码 2 停止，API `/ready` 返回
   `not_ready` 且原因 `unsupported_format`。
+- SQLite 错误按 `sqlite_errorcode` 分类：只有 `SQLITE_NOTADB` 会转为格式错误；
+  `SQLITE_BUSY` / `SQLITE_LOCKED` 原样抛出交由 worker 重试，`SQLITE_IOERR` /
+  `SQLITE_CORRUPT` 等也原样报告，不会被误判为“不兼容格式”。
 
 因此误挂旧开发版数据卷不会破坏原文件；确认无需保留后，应使用全新的空卷重新
 初始化。SQLite WAL、事务、索引、FTS 完整性校验/重建、在线备份仍是当前格式的

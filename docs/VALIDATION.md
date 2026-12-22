@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 138 passed |
+| 后端 `pytest` | 140 passed |
 | 后端与测试 `pyflakes` | 通过（无未使用导入/未定义名称） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -69,6 +69,9 @@ Set-Location ..
 - `tests/test_rc_baseline.py`：首次完整初始化只获取每个 AppID 一次、不会立即重复
   全量名称核对（完成状态写入 standard/routine 三分量）；无表外部 SQLite 文件头
   不被覆盖；非法运行中游标可恢复；零字节空文件建库并可重复打开。
+- `tests/test_rc2_database_lock.py`：真实 SQLite 独占锁期间 `init_db()` 保留
+  `OperationalError` 及 `SQLITE_BUSY/LOCKED` 错误码（释放后可正常打开），外部
+  数据库文件仍被拒绝且字节不变。
 - `tests/test_worker.py`：独立子进程启动真实 `worker.main()`，验证入口/日志、
   bootstrap、首次初始化周期与 `service_ready`；空目录拒绝就绪；格式不符时 worker
   以退出码 2 停止且不创建/修改任何表或数据。

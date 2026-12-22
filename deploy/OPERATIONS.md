@@ -108,21 +108,26 @@ curl -sS http://127.0.0.1:3000/api/session
 的 `backend/backup_sqlite.py`）：
 
 ```bash
+mkdir -p /srv/backups
+BACKUP="steam_names-$(date +%F).db"
 docker compose exec -T worker sh -c 'mkdir -p /data/backups'
 docker compose exec -T worker python backup_sqlite.py \
   --source /data/steam_names.db \
-  --output /data/backups/steam_names-$(date +%F).db
-docker compose cp worker:/data/backups/steam_names-$(date +%F).db \
-  /srv/backups/steam_names-$(date +%F).db
-sha256sum /srv/backups/steam_names-$(date +%F).db
-docker compose exec -T worker rm /data/backups/steam_names-$(date +%F).db
+  --output "/data/backups/$BACKUP"
+docker compose cp "worker:/data/backups/$BACKUP" "/srv/backups/$BACKUP"
+test -s "/srv/backups/$BACKUP"
+sha256sum "/srv/backups/$BACKUP"
+docker compose exec -T worker sha256sum "/data/backups/$BACKUP"
+# 确认宿主机文件存在、两个 sha256 一致且归档成功后才删除容器内临时备份：
+docker compose exec -T worker rm "/data/backups/$BACKUP"
 ```
 
 脚本先写 `.partial`，`PRAGMA integrity_check` 通过后才原子改名，并拒绝覆盖已有
 文件。JSON 报告包含 `apps`、`localized_names`、`schema_version`、`fts_version`、
 `change_number`、`init_progress`、`reconcile_last_completed_at`。把报告与备份一起
 存档，并复制到另一台机器或对象存储；不要只留在 Docker 卷内。可用 cron/systemd
-timer 定时执行。
+timer 定时执行。若 `docker compose cp`、`test -s` 或任一校验失败，请保留容器内
+临时备份并先排查，不要继续执行删除命令。
 
 恢复时必须先停写（`docker compose stop worker`），保留失败卷，使用独立的新卷/项目
 导入经过校验的**当前格式**备份；不要覆盖正在运行的数据库或直接复制 WAL 文件。

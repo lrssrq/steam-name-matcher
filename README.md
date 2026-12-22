@@ -91,8 +91,12 @@ docker compose ps
 
 ## 本地开发与测试
 
+本地开发需要 Python **3.11+**（代码使用 `StrEnum` 与 SQLite 错误码）和
+Node.js **20.9+**（Next.js 16 的最低要求）。
+
 ```powershell
-# 仓库根：后端依赖使用项目内 .venv
+# 仓库根：创建并使用项目内 .venv
+python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe -m pyflakes backend tests
