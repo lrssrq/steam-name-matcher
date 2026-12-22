@@ -1,4 +1,4 @@
-"""Current-format reconciliation task state and crash-consistency tests."""
+"""Current-format reconciliation state, cursor recovery, and crash-consistency tests."""
 import config
 import db
 import pytest

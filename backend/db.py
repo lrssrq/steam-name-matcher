@@ -209,11 +209,32 @@ def init_db() -> None:
     a different format is rejected untouched so a wrong volume mount cannot
     damage an old catalog.  Only the dedicated worker/maintenance CLI call this.
     """
+    database_path = Path(config.DATABASE)
+    existed_before = database_path.exists()
+    size_before = database_path.stat().st_size if existed_before else 0
     conn = get_conn()
     try:
-        has_tables = bool(_table_names(conn))
+        try:
+            has_tables = bool(_table_names(conn))
+            problem = _database_format_problem(conn) if has_tables else None
+            if not has_tables and existed_before and size_before > 0:
+                # A non-empty file with no tables may be another application's
+                # empty SQLite database.  Only a neutral header (no application
+                # id or user version) is allowed to become our fresh catalog.
+                application_id = conn.execute("PRAGMA application_id").fetchone()[0]
+                user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+                if application_id != 0 or user_version != 0:
+                    problem = (
+                        "no catalog tables with foreign header "
+                        f"application_id={application_id}, user_version={user_version}"
+                    )
+                    has_tables = True  # route through the common rejection below
+        except sqlite3.DatabaseError as exc:
+            raise DatabaseFormatError(
+                "Unsupported or unreadable catalog database (not a valid SQLite "
+                "catalog); use a new empty volume. The existing file was not modified."
+            ) from exc
         if has_tables:
-            problem = _database_format_problem(conn)
             if problem is not None:
                 raise DatabaseFormatError(
                     "Unsupported or incompatible catalog database "

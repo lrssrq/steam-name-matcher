@@ -39,7 +39,9 @@
 
 `worker` 启动时：
 
-- **空文件** → 在一个事务中创建完整表、索引和独立格式标识。
+- **文件不存在、零字节文件，或没有其他 application_id/user_version 且无表的
+  SQLite 空库** → 在一个事务中创建完整表、索引和独立格式标识；带其他应用标识
+  或版本信息的无表文件同样按不兼容格式拒绝。
 - **当前格式** → 幂等加载，可重复启动。
 - **任何旧格式/不匹配格式** → `db.init_db()` 抛出 `DatabaseFormatError`，worker
   记录 `Unsupported catalog database format` 并以退出码 2 停止；不建新表、不回填

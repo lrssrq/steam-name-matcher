@@ -33,10 +33,18 @@ def bootstrap() -> dict:
     # and it stays persisted if bootstrap is interrupted and retried.
     baseline_change = scheduler.capture_change_baseline()
     init_result = scheduler.initialize_catalog()
-    if not had_catalog:
+    if not had_catalog and db.get_state("reconcile_running") != "1":
         # A fresh full initialization has just fetched every name.  Existing
-        # catalogs instead use the normal reconciliation schedule below.
-        db.set_state("reconcile_last_completed_at", str(int(time.time())))
+        # catalogs instead use the normal reconciliation schedule below.  Do
+        # not overwrite an outstanding task that is being resumed.
+        db.set_states(
+            {
+                "reconcile_last_completed_at": str(int(time.time())),
+                "reconcile_last_task_key": "standard",
+                "reconcile_last_task_mode": scheduler.ReconcileMode.ROUTINE.value,
+                "last_reconcile_error": "",
+            }
+        )
     reconcile_result = scheduler.reconcile_catalog()
     if db.count_apps() == 0:
         raise RuntimeError(

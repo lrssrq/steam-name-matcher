@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 134 passed |
+| 后端 `pytest` | 138 passed |
 | 后端与测试 `pyflakes` | 通过（无未使用导入/未定义名称） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -54,16 +54,21 @@ Set-Location ..
   `schema_version=1`、`fts_version=1`、索引与 `EXPLAIN QUERY PLAN`、候选本地化
   名称批量读取而非 N+1、FTS 完整性/计数重建、重复写入、空目录/空 FTS 不就绪；
   旧数据库与缺少独立标识的数据库被拒绝且原数据不变；`set_states()` 多键事务失败
-  时全部回滚。
+  时全部回滚；带其他 `application_id`/`user_version` 的无表 SQLite 文件也被拒绝
+  且字节不变，真正零字节空文件可初始化。
 - `tests/test_sync.py`：初始化和中断续跑、缺口核查、PICS 分块写入/失败不推进
   编号、明确不可用与未解释缺失区分、按 AppID 独立停靠阈值、补偿队列、
   `ReconcileMode` 常规/强制核对、强制刷新两阶段严格完整性、损坏 VDF 重试/入队、
-  补偿队列公平退避、基线记录与初始化期间增量追赶。
+  补偿队列公平退避、基线记录与初始化期间增量追赶；非法游标（非整数/负数/越界）
+  记录错误并从游标 0 重新核对。
 - `tests/test_sync_review.py`、`test_sync_recovery.py`、`test_sync_restart.py`、
-  `test_parked_boundaries.py`、`test_force_boundaries.py`、`test_force_upgrade.py`：
+  `test_parked_boundaries.py`、`test_force_boundaries.py`、`test_reconcile_state.py`：
   当前版本离线边界用例，覆盖强制任务断点隔离、重启恢复、已放行异常项隔离、
   损坏输入、状态切换/失败续跑、事务回滚与非法任务状态重验。历史升级兼容用例已
   删除或改写为当前格式/当前任务的崩溃一致性测试。
+- `tests/test_rc_baseline.py`：首次完整初始化只获取每个 AppID 一次、不会立即重复
+  全量名称核对（完成状态写入 standard/routine 三分量）；无表外部 SQLite 文件头
+  不被覆盖；非法运行中游标可恢复；零字节空文件建库并可重复打开。
 - `tests/test_worker.py`：独立子进程启动真实 `worker.main()`，验证入口/日志、
   bootstrap、首次初始化周期与 `service_ready`；空目录拒绝就绪；格式不符时 worker
   以退出码 2 停止且不创建/修改任何表或数据。

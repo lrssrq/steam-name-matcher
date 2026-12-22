@@ -491,6 +491,16 @@ def _valid_reconcile_task_state(
     return False
 
 
+def _parse_reconcile_cursor(raw: str | None) -> int | None:
+    try:
+        cursor = int(raw or 0)
+    except (TypeError, ValueError):
+        return None
+    if cursor < 0 or cursor > 2**63 - 1:
+        return None
+    return cursor
+
+
 def reconcile_catalog(
     client: Any = None,
     *,
@@ -539,6 +549,20 @@ def reconcile_catalog(
         )
         running = False
         corrupt_state = True
+    cursor_value: int | None = None
+    if running:
+        cursor_value = _parse_reconcile_cursor(db.get_state("reconcile_cursor"))
+        if cursor_value is None:
+            logger.error(
+                "Invalid reconciliation cursor %r for task %r (mode=%r); "
+                "discarding it and starting a fresh %s task from cursor 0",
+                db.get_state("reconcile_cursor"),
+                current_task,
+                stored_mode_raw,
+                mode.value,
+            )
+            running = False
+            corrupt_state = True
 
     start_new = False
     if running:
@@ -569,7 +593,7 @@ def reconcile_catalog(
                 db.get_state("reconcile_cursor"),
             )
         else:
-            cursor = int(db.get_state("reconcile_cursor") or 0)
+            cursor = cursor_value
             logger.info(
                 "Resuming catalog reconciliation task %s (mode=%s) from app_id > %d",
                 active_task,

@@ -51,6 +51,8 @@ Steam PICS / GetAppList ───────────────> worker.py
   `/ready` 返回 503 `not_ready`。只重建/重启 web 不会启动新的同步进程。
 - 数据库只接受带有当前独立格式标识、`schema_version=1` 的全新格式；
   不自动迁移旧开发版数据库，格式不符时 worker 报错退出并保持原文件不变。
+  只有文件不存在、零字节文件，或没有其他 application_id/user_version 且无表的
+  SQLite 文件才会被当作空库建表；其他已有文件一律拒绝且不修改。
   当前格式内置 `app_localized_names(app_id)` 等索引，候选本地化名称批量读取；
   完整改名核对通过 `reconcile_cursor` 续跑，不依赖“只补缺失 ID”。
 
@@ -279,6 +281,9 @@ INTERNAL_API_TOKEN=第二条随机串
   记录只接受合法且一致的任务状态，状态异常会记录错误并从头重新核对。任务创建、
   严格模式升级、任务完成以及同步编号与成功状态都通过 `db.set_states()` 在同一
   SQLite 事务中提交，断电不会留下半成品状态。
+- 首次完整初始化成功时会在同一事务中写入 `standard` / `routine` 的完整完成状态，
+  不会立刻重复拉取一遍全量名称；如果存在未完成核对任务则不会覆盖它。核对游标
+  必须是 SQLite 支持范围内的非负整数，非法游标会记录错误并从零重新核对。
 - 其余限制默认值见 [`.env.example`](.env.example)；`RATE_LIMIT_QUERIES` 是
   “实际唯一查询数”，不是行数，应不小于 `SEARCH_BATCH_SIZE`。**不要提交 `.env`。**
 

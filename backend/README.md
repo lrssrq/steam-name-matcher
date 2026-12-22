@@ -25,9 +25,12 @@ worker 已完成目录初始化与核对（服务就绪标志为 1，数据库�
 当前版本只使用一种完整数据库格式，不做旧版数据库迁移、字段回填或在线升级。
 `db.init_db()` 的行为：
 
-- 空文件：在一个事务内创建完整表结构与索引，写入
+- 文件不存在、零字节文件，或没有其他标识/版本（`application_id=0`,
+  `user_version=0`）且没有任何表的 SQLite 空库：在一个事务内创建完整表结构与索引，写入
   `database_format=steam-namer-matcher-catalog-v1`、`schema_version=1`、
   `fts_version=1`，并设置 SQLite 文件头 `application_id=0x534e4d31`。
+- 已有无表 SQLite 文件若带有其他 `application_id` 或 `user_version`，同样拒绝，
+  不会覆盖其文件头。
 - 当前格式：校验格式标识和 schema 版本后幂等打开；可重复调用，不重复插行。
 - 其他任何已有数据库：抛出 `DatabaseFormatError`，不创建表、不修改字段、不改
   行或状态。worker 会明确记录错误并以退出码 2 停止，API `/ready` 返回
@@ -92,13 +95,18 @@ worker 已完成目录初始化与核对（服务就绪标志为 1，数据库�
 `scheduler.capture_change_baseline()` 保存 PICS 基线。初始化完成并处理到期核对
 后，就绪前执行一次 `check_changelist()` 追赶基线之后的变更；初始化、首次核对
 或强制任务中断后都使用当前格式的持久游标续跑。首次初始化后由正常间隔调度核对，
-没有旧版升级专用分支。
+不会在刚拉完名称后立刻重复全量拉取：完整成功时以 `db.set_states()` 原子写入
+`reconcile_last_task_key=standard`、`reconcile_last_task_mode=routine` 与完成
+时间；如果存在 `reconcile_running=1` 的未完成任务，则不覆盖该状态，继续按原
+任务恢复。
 
 Steam 的 `force_full_update` / `force_full_app_update` 会创建
 `reconcile_task_key=force:<target>`、`reconcile_task_mode=force` 的任务，并让
 补缺初始化与名称核对都使用 `ReconcileMode.FORCE`。核对任务创建、完成、强制升级
 以及同步成功状态通过 `db.set_states()` 在单个 SQLite 事务内提交。恢复任务时只
 读取持久化的合法模式；模式缺失、非法或与任务标识不一致会报告错误并从游标 0
-重新核对。完成记录只有在任务键和模式都一致时才复用。所有成功写入路径都通过
+重新核对。游标必须是非负且在 SQLite 整数范围内的十进制整数；非法游标会记录
+错误并丢弃任务状态，从游标 0 重新核对。完成记录只有在任务键和模式都一致时才
+复用。所有成功写入路径都通过
 `upsert_apps(..., clear_pending_ids=...)` 与补偿记录清理同事务提交；空目录始终
 禁止就绪。
