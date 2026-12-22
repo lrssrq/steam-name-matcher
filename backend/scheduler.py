@@ -490,8 +490,14 @@ def reconcile_catalog(
     now = int(time.time())
     running = db.get_state("reconcile_running") == "1"
     current_task = db.get_state("reconcile_task_key")
-    current_mode = db.get_state("reconcile_task_mode") or (
-        "force" if (current_task or "").startswith("force:") else "routine"
+    stored_mode = db.get_state("reconcile_task_mode")
+    # A force: task key always wins over a missing/inconsistent routine mode
+    # (legacy or interrupted state).  Never downgrade an outstanding forced
+    # task to the permissive routine policy.
+    current_mode = (
+        "force"
+        if (current_task or "").startswith("force:")
+        else (stored_mode or "routine")
     )
     requested_mode = (
         "force" if force or (task_key or "").startswith("force:") else "routine"
@@ -529,10 +535,13 @@ def reconcile_catalog(
             # ``force`` argument.  A routine resume must never certify an
             # incomplete forced task by skipping parked IDs.
             active_mode = current_mode
+            updates: dict[str, object] = {}
             if current_task != active_task:
-                db.set_state("reconcile_task_key", active_task)
+                updates["reconcile_task_key"] = active_task
             if db.get_state("reconcile_task_mode") != active_mode:
-                db.set_state("reconcile_task_mode", active_mode)
+                updates["reconcile_task_mode"] = active_mode
+            if updates:
+                db.set_states(updates)
             cursor = int(db.get_state("reconcile_cursor") or 0)
             logger.info(
                 "Resuming catalog reconciliation task %s (%s) from app_id > %d",
@@ -543,9 +552,24 @@ def reconcile_catalog(
     else:
         last_task = db.get_state("reconcile_last_task_key")
         last_completed = int(db.get_state("reconcile_last_completed_at") or 0)
-        if task_key is not None and last_task == task_key and last_completed > 0:
+        last_mode = db.get_state("reconcile_last_task_mode")
+        force_task = (task_key or "").startswith("force:")
+        completed_ok = (
+            task_key is not None
+            and last_task == task_key
+            and last_completed > 0
+            and (not force_task or last_mode == "force")
+        )
+        if completed_ok:
             logger.info("Reconciliation task %s already completed; skipping", task_key)
             return {"status": "skipped", "checked": 0, "changed": 0}
+        if task_key is not None and last_task == task_key and last_completed > 0:
+            logger.warning(
+                "Ignoring completion record for task %s with mode %r; "
+                "strict recheck required",
+                task_key,
+                last_mode,
+            )
         required = db.get_state("reconcile_required") == "1"
         if not force and not required and now - last_completed < config.RECONCILE_INTERVAL_SECONDS:
             return {"status": "skipped", "checked": 0, "changed": 0}
@@ -554,11 +578,15 @@ def reconcile_catalog(
         active_mode = requested_mode
 
     if start_new:
-        db.set_state("reconcile_running", "1")
-        db.set_state("reconcile_cursor", "0")
-        db.set_state("reconcile_started_at", str(now))
-        db.set_state("reconcile_task_key", active_task)
-        db.set_state("reconcile_task_mode", active_mode)
+        db.set_states(
+            {
+                "reconcile_running": "1",
+                "reconcile_cursor": "0",
+                "reconcile_started_at": str(now),
+                "reconcile_task_key": active_task,
+                "reconcile_task_mode": active_mode,
+            }
+        )
         cursor = 0
 
     checked = 0
@@ -606,12 +634,16 @@ def reconcile_catalog(
                     len(deferred),
                     _ids_preview(deferred),
                 )
-        db.set_state("reconcile_running", "0")
-        db.set_state("reconcile_required", "0")
-        db.set_state("reconcile_last_task_key", active_task)
-        db.set_state("reconcile_last_task_mode", active_mode)
-        db.set_state("reconcile_last_completed_at", str(int(time.time())))
-        db.set_state("last_reconcile_error", "")
+        db.set_states(
+            {
+                "reconcile_running": "0",
+                "reconcile_required": "0",
+                "reconcile_last_task_key": active_task,
+                "reconcile_last_task_mode": active_mode,
+                "reconcile_last_completed_at": str(int(time.time())),
+                "last_reconcile_error": "",
+            }
+        )
         return {"status": "complete", "checked": checked, "changed": changed}
     except Exception as exc:
         db.set_state(
@@ -713,12 +745,16 @@ def check_changelist(
             baseline_int = int(baseline)
             if baseline_int <= 0:
                 raise SteamRequestError("PICS baseline change number was empty")
-            db.set_state("change_number", str(baseline_int))
-            db.set_state("last_sync_success_at", _now_iso())
-            db.set_state("last_sync_result", "baseline")
-            db.set_state("last_sync_error", "")
-            db.set_state("last_sync_unavailable_ids", "")
-            db.set_state("last_sync_parked_ids", "")
+            db.set_states(
+                {
+                    "change_number": str(baseline_int),
+                    "last_sync_success_at": _now_iso(),
+                    "last_sync_result": "baseline",
+                    "last_sync_error": "",
+                    "last_sync_unavailable_ids": "",
+                    "last_sync_parked_ids": "",
+                }
+            )
             return {
                 "status": "baseline",
                 "previous": None,
@@ -751,13 +787,16 @@ def check_changelist(
         force_full = force_full_update or force_full_app_update
         apps = list(dict.fromkeys(int(app_id) for app_id in changes.get("apps", [])))
         if not apps and not force_full:
+            success_state: dict[str, object] = {
+                "last_sync_success_at": _now_iso(),
+                "last_sync_result": "no_changes",
+                "last_sync_error": "",
+                "last_sync_unavailable_ids": "",
+                "last_sync_parked_ids": "",
+            }
             if target != previous:
-                db.set_state("change_number", str(target))
-            db.set_state("last_sync_success_at", _now_iso())
-            db.set_state("last_sync_result", "no_changes")
-            db.set_state("last_sync_error", "")
-            db.set_state("last_sync_unavailable_ids", "")
-            db.set_state("last_sync_parked_ids", "")
+                success_state["change_number"] = str(target)
+            db.set_states(success_state)
             return {
                 "status": "no_changes",
                 "previous": previous,
@@ -851,17 +890,19 @@ def check_changelist(
             )
 
         # Only now is the whole change window known to be written.
-        db.set_state("change_number", str(target))
-        db.set_state("last_sync_success_at", _now_iso())
-        db.set_state("last_sync_result", "updated")
-        db.set_state("last_sync_error", "")
-        db.set_state(
-            "last_sync_unavailable_ids",
-            ",".join(str(app_id) for app_id in unavailable_ids[:200]),
-        )
-        db.set_state(
-            "last_sync_parked_ids",
-            ",".join(str(app_id) for app_id in parked_ids[:200]),
+        db.set_states(
+            {
+                "change_number": str(target),
+                "last_sync_success_at": _now_iso(),
+                "last_sync_result": "updated",
+                "last_sync_error": "",
+                "last_sync_unavailable_ids": ",".join(
+                    str(app_id) for app_id in unavailable_ids[:200]
+                ),
+                "last_sync_parked_ids": ",".join(
+                    str(app_id) for app_id in parked_ids[:200]
+                ),
+            }
         )
         logger.info(
             "PICS update complete: change %d -> %d, apps=%d, written=%d, "

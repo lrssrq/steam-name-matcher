@@ -851,6 +851,27 @@ def set_state(key: str, value: object) -> None:
         conn.close()
 
 
+def set_states(values: Mapping[str, object]) -> None:
+    """Commit several state keys in one SQLite transaction.
+
+    Task creation/completion and sync success updates must never leave a
+    half-written mode, cursor or change number after a crash.
+    """
+    if not values:
+        return
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN")
+        for key, value in values.items():
+            _set_state_in_conn(conn, key, value)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def count_apps() -> int:
     conn = get_conn(readonly=True)
     try:

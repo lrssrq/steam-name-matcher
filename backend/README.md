@@ -90,3 +90,10 @@ PENDING_PRODUCT_PARK_AFTER` 的已放行 ID 放入独立批次尝试。已放行
 持久化为 `reconcile_task_mode=force`。普通 `reconcile_catalog()` 恢复这个未完成
 任务时沿用持久化的 force 模式并继续严格校验。只有两个阶段都完整成功，才写入
 `reconcile_last_task_key` 并允许 `check_changelist()` 推进变更编号。
+
+完成记录只有在 `reconcile_last_task_mode` 与强制任务类型一致时才可复用；旧版
+没有模式或模式为 `routine` 的 `force:*` 完成记录会被忽略并严格重验。任务编号
+以 `force:` 开头时，即使旧状态中的模式缺失或为 `routine`，恢复时也强制采用
+严格模式。`db.set_states()` 是状态事务入口：核对任务创建/模式升级/完成，以及
+基线与每次同步成功时的 `change_number`、成功时间、结果和错误字段均通过它在
+单个 SQLite 事务内提交。
