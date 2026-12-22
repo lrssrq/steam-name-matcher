@@ -776,16 +776,6 @@ def search_fuzzy(
             conn.close()
 
 
-def search(query: str, lang: str | None = None, limit: int = 20) -> list[dict]:
-    """Fuzzy lookup convenience used by diagnostics and benchmarks."""
-    if not query or not query.strip():
-        return []
-    rows = find_exact_matches(query, lang=lang)
-    if rows:
-        return rows[:limit]
-    return search_fuzzy(query, limit=limit, lang=lang)
-
-
 def get_app_by_id(app_id: int) -> dict | None:
     conn = get_conn(readonly=True)
     try:
@@ -830,20 +820,6 @@ def _rebuild_fts_in_conn(conn: sqlite3.Connection) -> int:
     )
     _set_state_in_conn(conn, "fts_version", FTS_VERSION)
     return len(payload)
-
-
-def rebuild_fts() -> int:
-    conn = get_conn()
-    try:
-        count = _rebuild_fts_in_conn(conn)
-        conn.commit()
-        logger.info("FTS rebuilt for %d apps", count)
-        return count
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 def validate_fts(conn: sqlite3.Connection | None = None) -> bool:
@@ -1025,23 +1001,6 @@ def record_pending_products(
             attempts[app_id] = updated_attempts
         conn.commit()
         return attempts
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def clear_pending_products(app_ids: Iterable[int]) -> int:
-    ids = sorted({int(app_id) for app_id in app_ids})
-    if not ids:
-        return 0
-    conn = get_conn()
-    try:
-        conn.execute("BEGIN")
-        removed = _delete_pending_ids_in_conn(conn, ids)
-        conn.commit()
-        return removed
     except Exception:
         conn.rollback()
         raise

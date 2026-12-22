@@ -73,7 +73,7 @@ def test_internal_token_is_required(client, auth_headers, monkeypatch):
     assert client.get("/health").status_code == 200
 
 
-def test_single_search_adds_match_metadata_without_legacy_aliases(
+def test_single_search_returns_search_outcome(
     client, auth_headers
 ):
     response = client.get(

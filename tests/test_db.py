@@ -56,7 +56,7 @@ def test_first_init_creates_complete_current_format(test_config):
     assert db.ensure_fts() is False
 
 
-def test_existing_legacy_database_is_rejected_without_modification(test_config):
+def test_incompatible_database_is_rejected_without_modification(test_config):
     conn = sqlite3.connect(test_config.DATABASE)
     conn.executescript(
         """

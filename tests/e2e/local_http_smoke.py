@@ -226,16 +226,16 @@ def main() -> int:
         checks.append("public-batch-authorized-and-deduped: 200 cost=3 remaining=2")
         checks.append("yellow-ambiguous-and-closed-strip semantics: ok")
 
-        legacy = requests.get(
+        single_response = requests.get(
             f"{web_url}/api/search",
             params={"q": "Portal 2", "strip_prices": "true", "limit": 3},
             cookies=cookie,
             timeout=10,
         )
-        assert legacy.status_code == 200, legacy.text
-        legacy_json = legacy.json()
-        assert legacy_json["match_type"] == "exact"
-        assert legacy_json["candidates"][0]["app_id"] == 620
+        assert single_response.status_code == 200, single_response.text
+        single_payload = single_response.json()
+        assert single_payload["match_type"] == "exact"
+        assert single_payload["candidates"][0]["app_id"] == 620
         checks.append("single-query-path: 200")
 
         limited = requests.post(
