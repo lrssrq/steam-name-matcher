@@ -83,7 +83,7 @@ Set-Location ..
 - `tests/test_deploy_config.py`：仅三个服务、只有 web 发布 loopback 端口、api 无
   `ports`、共享卷和 `DATABASE`、worker/api 入口分离、web 等待 API 健康、只读/非
   root 镜像、Nginx 覆盖 `X-Real-IP` 且不直连 Python、`.env.example` 敏感必填为空、
-  备份脚本实测、冗余 `scheduler_daemon` 入口已移除。
+  备份脚本实测、冗余启动入口已清除。
 
 ### 前端自动化覆盖
 

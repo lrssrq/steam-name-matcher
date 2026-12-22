@@ -35,7 +35,7 @@ npm run start     # 需先 build
 `frontend/.env.example`。必须设置 `BACKEND_URL`、`INTERNAL_API_TOKEN`、
 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY`、`TURNSTILE_EXPECTED_HOSTNAME`、
 `SESSION_SECRET`。`TURNSTILE_EXPECTED_HOSTNAME` 是裸主机名（可逗号分隔）；
-不再有“非 Vercel 域名跳过验证”或固定 Railway/Vercel URL。
+hostname 必须命中显式配置，验证失败时不会签发会话。
 
 `TRUST_PROXY=true` 只在请求确实经过可信代理且代理会覆盖 `X-Real-IP` 时启用；
 Compose + 示例 Nginx 已这样做。反代直接指向 Next.js 的 loopback 端口，绝不能
