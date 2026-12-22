@@ -117,6 +117,14 @@ curl -sS http://127.0.0.1:3000/api/session
   BACKUP="steam_names-$(date +%F-%H%M%S).db"
   HOST_FILE="/srv/backups/$BACKUP"
   CONTAINER_FILE="/data/backups/$BACKUP"
+  HOST_TMP=""
+
+  cleanup() {
+    if [[ -n "$HOST_TMP" && -f "$HOST_TMP" ]]; then
+      rm -f -- "$HOST_TMP"
+    fi
+  }
+  trap cleanup EXIT
 
   docker compose exec -T worker mkdir -p /data/backups
 
@@ -124,11 +132,13 @@ curl -sS http://127.0.0.1:3000/api/session
     --source /data/steam_names.db \
     --output "$CONTAINER_FILE"
 
-  docker compose cp "worker:$CONTAINER_FILE" "$HOST_FILE"
+  # 先在宿主机同目录创建本任务唯一的临时文件；用硬链接原子发布，目标已存在即失败
+  HOST_TMP=$(mktemp "/srv/backups/.${BACKUP}.XXXXXX")
+  docker compose cp "worker:$CONTAINER_FILE" "$HOST_TMP"
 
-  test -s "$HOST_FILE"
+  test -s "$HOST_TMP"
 
-  HOST_SHA=$(sha256sum "$HOST_FILE" | awk '{print $1}')
+  HOST_SHA=$(sha256sum "$HOST_TMP" | awk '{print $1}')
   CONTAINER_SHA=$(
     docker compose exec -T worker sha256sum "$CONTAINER_FILE" | awk '{print $1}'
   )
@@ -138,12 +148,16 @@ curl -sS http://127.0.0.1:3000/api/session
     exit 1
   fi
 
+  ln "$HOST_TMP" "$HOST_FILE"
   echo "备份校验成功: $HOST_FILE (sha256=$HOST_SHA)"
 )
 ```
 
-脚本先写 `.partial`，`PRAGMA integrity_check` 通过后才原子改名，并拒绝覆盖已有
-文件。JSON 报告包含 `apps`、`localized_names`、`schema_version`、`fts_version`、
+备份脚本为每个任务创建唯一的临时文件，`PRAGMA integrity_check` 通过后用
+`os.link()` 原子发布，目标已存在时失败，不会覆盖其他任务的备份；失败时只清理
+本任务创建的临时路径。宿主机复制阶段也在同目录使用唯一临时文件，校验通过后
+用 `ln` 原子发布，已有同名文件会让第一段失败并保留原文件。JSON 报告包含
+`apps`、`localized_names`、`schema_version`、`fts_version`、
 `change_number`、`init_progress`、`reconcile_last_completed_at`。把报告与备份一起
 存档，并复制到另一台机器或对象存储；不要只留在 Docker 卷内。可用 cron/systemd
 timer 定时执行。第一段返回非零时必须保留容器内临时备份并先排查，不得执行删除。
@@ -153,7 +167,7 @@ timer 定时执行。第一段返回非零时必须保留容器内临时备份�
 
 ```bash
 cd /srv/steam-namer-matcher
-BACKUP="steam_names-YYYYMMDD-HHMMSS.db"   # 替换为已校验备份的精确文件名
+BACKUP="steam_names-YYYY-MM-DD-HHMMSS.db"   # 替换为已校验备份的精确文件名
 docker compose exec -T worker rm "/data/backups/$BACKUP"
 ```
 

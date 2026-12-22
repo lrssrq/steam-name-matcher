@@ -154,7 +154,7 @@ def test_online_backup_is_consistent_does_not_overwrite_and_reports_counts(catal
         backup_sqlite.backup_database(config.DATABASE, output)
     # A refused overwrite must leave the original backup untouched.
     assert output.is_file()
-    assert not output.with_name(output.name + ".partial").exists()
+    assert not list(output.parent.glob(f".{output.name}.*.partial"))
 
     restored = pytest.importorskip("sqlite3").connect(str(output))
     try:

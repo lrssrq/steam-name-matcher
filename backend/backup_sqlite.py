@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Consistent online SQLite backup with an integrity and row-count report.
 
-Uses SQLite's backup API (safe with WAL and a live writer). It writes a .partial
-file first, runs PRAGMA integrity_check on the copy, and only then renames it
-into place. It never overwrites an existing backup.
+Uses SQLite's backup API (safe with WAL and a live writer). Each task writes a
+unique temporary copy, runs PRAGMA integrity_check, then publishes it with an
+atomic hard link. The link fails if the destination already exists, so two
+concurrent backups can never overwrite each other. Only this task's temporary
+path is ever removed.
 
 Inside the worker image (stdlib only):
     docker compose exec -T worker python backup_sqlite.py \
@@ -20,6 +22,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -38,13 +41,20 @@ def backup_database(source: str | Path, output: str | Path) -> dict:
     if output_path.exists():
         raise FileExistsError(f"refusing to overwrite existing backup: {output_path}")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    partial = output_path.with_name(output_path.name + ".partial")
-    if partial.exists():
-        raise FileExistsError(f"partial backup already exists: {partial}")
-
-    source_conn = sqlite3.connect(_as_uri(source_path, readonly=True), uri=True, timeout=30)
-    dest_conn = sqlite3.connect(str(partial))
+    fd, partial_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.",
+        suffix=".partial",
+        dir=str(output_path.parent),
+    )
+    os.close(fd)
+    partial = Path(partial_name)
+    source_conn: sqlite3.Connection | None = None
+    dest_conn: sqlite3.Connection | None = None
     try:
+        source_conn = sqlite3.connect(
+            _as_uri(source_path, readonly=True), uri=True, timeout=30
+        )
+        dest_conn = sqlite3.connect(str(partial))
         source_conn.backup(dest_conn)
         dest_conn.commit()
         integrity = dest_conn.execute("PRAGMA integrity_check").fetchone()[0]
@@ -65,7 +75,13 @@ def backup_database(source: str | Path, output: str | Path) -> dict:
         state = {key: value for key, value in state_rows if key in keys}
         dest_conn.close()
         dest_conn = None
-        os.replace(partial, output_path)
+        size = partial.stat().st_size
+        try:
+            os.link(partial, output_path)
+        except FileExistsError:
+            raise FileExistsError(
+                f"refusing to overwrite existing backup: {output_path}"
+            ) from None
         report = {
             "status": "ok",
             "source": str(source_path),
@@ -74,19 +90,21 @@ def backup_database(source: str | Path, output: str | Path) -> dict:
             "apps": apps,
             "localized_names": localized,
             "state": state,
-            "bytes": output_path.stat().st_size,
+            "bytes": size,
         }
         return report
-    except Exception:
-        try:
-            if dest_conn is not None:
-                dest_conn.close()
-        finally:
-            if partial.exists():
-                partial.unlink()
-        raise
     finally:
-        source_conn.close()
+        if dest_conn is not None:
+            try:
+                dest_conn.close()
+            except sqlite3.Error:
+                pass
+        if source_conn is not None:
+            source_conn.close()
+        try:
+            partial.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def main(argv: list[str] | None = None) -> int:

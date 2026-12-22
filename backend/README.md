@@ -13,7 +13,7 @@
 | `python init_db.py` | 非交互维护 CLI；正常运行请停 worker 后使用 |
 | `python init_db.py --reconcile [--force]` | 续跑普通核对；`--force` 从游标 0 开始一次严格强制核对 |
 | `python init_db.py --changes` | 手动执行一次 PICS 变更窗口（失败不推进编号） |
-| `python backup_sqlite.py --source ... --output ...` | WAL 安全在线备份 + 完整性/计数报告 |
+| `python backup_sqlite.py --source ... --output ...` | WAL 安全在线备份 + 完整性/计数报告；每任务唯一临时文件、`os.link` 原子发布、拒绝覆盖并发备份 |
 
 `INTERNAL_API_TOKEN` 必填且至少 32 字符；`/search`、`/search/batch`、`/app/<id>`
 需要 `Authorization: Bearer ...`，`/health` 是进程存活探针，`/ready` 才表示

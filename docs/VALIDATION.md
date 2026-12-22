@@ -7,7 +7,7 @@
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 140 passed |
+| 后端 `pytest` | 141 passed |
 | 后端与测试 `pyflakes` | 通过（无未使用导入/未定义名称） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -16,7 +16,7 @@
 | 本地真实进程 HTTP 冒烟 | 10/10 通过 |
 | 共享 OpenAPI/JSON Schema/样例 | 机器校验通过；真实 Flask 响应通过共享 Schema |
 | Compose/Nginx/Dockerfile/入口静态检查 | 通过（仅结构与源码约束，不等同于 Docker 引擎验收） |
-| SQLite 在线备份脚本 | 通过：完整性、计数、不覆盖已有备份、拒绝覆盖后无残留 `.partial` |
+| SQLite 在线备份脚本 | 通过：完整性、计数、并发发布不覆盖、失败后无本任务临时文件残留 |
 
 执行的命令（PowerShell，仓库根目录）：
 
@@ -72,6 +72,9 @@ Set-Location ..
 - `tests/test_rc2_database_lock.py`：真实 SQLite 独占锁期间 `init_db()` 保留
   `OperationalError` 及 `SQLITE_BUSY/LOCKED` 错误码（释放后可正常打开），外部
   数据库文件仍被拒绝且字节不变。
+- `tests/test_backup_concurrent_publish.py`：并发备份在检查与发布之间出现其他写入
+  者时，后完成的任务必须抛 `FileExistsError`，不得覆盖已发布备份；在线备份测试
+  同时确认不残留本任务的唯一临时文件。
 - `tests/test_worker.py`：独立子进程启动真实 `worker.main()`，验证入口/日志、
   bootstrap、首次初始化周期与 `service_ready`；空目录拒绝就绪；格式不符时 worker
   以退出码 2 停止且不创建/修改任何表或数据。
