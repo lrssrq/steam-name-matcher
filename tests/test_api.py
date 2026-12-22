@@ -73,7 +73,7 @@ def test_internal_token_is_required(client, auth_headers, monkeypatch):
     assert client.get("/health").status_code == 200
 
 
-def test_single_search_preserves_legacy_aliases_and_adds_match_metadata(
+def test_single_search_adds_match_metadata_without_legacy_aliases(
     client, auth_headers
 ):
     response = client.get(
@@ -84,16 +84,16 @@ def test_single_search_preserves_legacy_aliases_and_adds_match_metadata(
 
     assert response.status_code == 200
     body = response.get_json()
-    assert body["count"] == 1
-    assert body["results"] == body["candidates"]
+    assert "count" not in body
+    assert "results" not in body
     assert body["original_query"] == "Portal 2 15r"
     assert body["query_used"] == "Portal 2"
     assert body["price"] == "15r"
     assert body["match_type"] == "exact"
     assert body["match_basis"] == "exact_name"
     assert body["review_required"] is False
-    assert body["results"][0]["app_id"] == 620
-    assert body["results"][0]["localized"]["schinese"] == "传送门2"
+    assert body["candidates"][0]["app_id"] == 620
+    assert body["candidates"][0]["localized"]["schinese"] == "传送门2"
 
 
 def test_single_search_validation_errors(client, auth_headers):

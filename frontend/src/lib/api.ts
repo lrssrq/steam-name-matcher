@@ -122,7 +122,7 @@ export async function searchBatch(
   return data as SearchBatchResponse;
 }
 
-/** Legacy single-line endpoint retained alongside the batch proxy. */
+/** Single-line endpoint retained alongside the batch proxy. */
 export async function searchGame(
   query: string,
   stripPrices = false,

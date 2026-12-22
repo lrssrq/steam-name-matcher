@@ -380,17 +380,13 @@ describe("public batch proxy", () => {
   });
 });
 
-describe("legacy single-query proxy and Turnstile verification", () => {
+describe("single-query proxy and Turnstile verification", () => {
   it("keeps a working single-query path with session validation and metadata", async () => {
     const fetchMock = vi.fn(
       async (input: string | URL | Request, init?: RequestInit) => {
         void input;
         void init;
-        return backendResponse({
-          ...portal2Outcome,
-          results: portal2Outcome.candidates,
-          count: portal2Outcome.candidates.length,
-        });
+        return backendResponse(portal2Outcome);
       },
     );
     vi.stubGlobal("fetch", fetchMock);
@@ -404,7 +400,8 @@ describe("legacy single-query proxy and Turnstile verification", () => {
     const payload = await response.json();
     expect(payload.match_type).toBe("exact");
     expect(payload.candidates[0].app_id).toBe(620);
-    expect(payload.count).toBe(1);
+    expect(payload.count).toBeUndefined();
+    expect(payload.results).toBeUndefined();
     const [url] = fetchMock.mock.calls[0];
     expect(String(url)).toContain("http://api:5000/search?");
     expect(String(url)).toContain("strip_prices=false");

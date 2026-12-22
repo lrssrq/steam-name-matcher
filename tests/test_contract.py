@@ -111,7 +111,7 @@ def test_real_flask_responses_match_the_shared_schemas(client, auth_headers):
     single_body = single.get_json()
     Draft202012Validator(load_schema("search-outcome.schema.json")).validate(single_body)
     assert single_body["price"] == "15r"
-    assert single_body["results"][0]["app_id"] == 620
+    assert single_body["candidates"][0]["app_id"] == 620
 
     request_example = load_example("batch-request.json")
     batch = client.post(

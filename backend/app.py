@@ -116,14 +116,6 @@ def _validate_lang(value) -> str | None:
     return value.strip()
 
 
-def _search_payload(outcome: dict) -> dict:
-    payload = dict(outcome)
-    # Single-line response uses the same unified candidate fields.
-    payload["results"] = outcome["candidates"]
-    payload["count"] = len(outcome["candidates"])
-    return payload
-
-
 def create_app() -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
@@ -188,7 +180,7 @@ def create_app() -> Flask:
                 503,
                 retryable=True,
             )
-        return jsonify(_search_payload(outcome))
+        return jsonify(outcome)
 
     @app.post("/search/batch")
     def search_batch_api():

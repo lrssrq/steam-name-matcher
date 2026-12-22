@@ -30,8 +30,8 @@ x-python-service: &python-service
     - catalog-data:/data
 
 services:
-  # The ONLY writer and sync process. It owns migrations, bootstrap, gap
-  # backfill, full-name reconciliation, and scheduled PICS updates.
+  # The ONLY writer and sync process. It owns format validation, bootstrap,
+  # gap backfill, full-name reconciliation, and scheduled PICS updates.
   worker:
     <<: *python-service
     command: ["python", "-u", "worker.py"]

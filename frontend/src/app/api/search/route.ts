@@ -20,7 +20,7 @@ import { getQueryRateLimiter } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
-/** Legacy single-line search path; batch search uses /api/search/batch. */
+/** Single-line search path; batch search uses /api/search/batch. */
 export async function GET(request: NextRequest) {
   const runtime = readServerConfig();
   if (!runtime.configured) return notConfiguredResponse(runtime);
@@ -118,19 +118,12 @@ export async function GET(request: NextRequest) {
     );
   }
   const outcome = data;
-  return NextResponse.json(
-    {
-      ...outcome,
-      count: outcome.candidates.length,
-      results: outcome.candidates,
+  return NextResponse.json(outcome, {
+    headers: {
+      "Cache-Control": "no-store",
+      "X-RateLimit-Limit": String(decision.limit),
+      "X-RateLimit-Remaining": String(decision.remaining),
+      "X-RateLimit-Reset": String(Math.ceil(decision.resetAt / 1000)),
     },
-    {
-      headers: {
-        "Cache-Control": "no-store",
-        "X-RateLimit-Limit": String(decision.limit),
-        "X-RateLimit-Remaining": String(decision.remaining),
-        "X-RateLimit-Reset": String(Math.ceil(decision.resetAt / 1000)),
-      },
-    },
-  );
+  });
 }

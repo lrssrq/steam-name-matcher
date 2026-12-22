@@ -3,7 +3,7 @@
 
 This runs outside pytest because it starts two real servers. Docker is not
 required. It verifies the public Next.js API routes, a valid short-lived
-session cookie, dedupe/rate-limit behavior, the legacy single-query path, and
+session cookie, dedupe/rate-limit behavior, the single-query path, and
 the internal Python API boundary. Live Cloudflare Turnstile is not exercised:
 the session cookie is minted with the same test secret instead.
 """
@@ -236,7 +236,7 @@ def main() -> int:
         legacy_json = legacy.json()
         assert legacy_json["match_type"] == "exact"
         assert legacy_json["candidates"][0]["app_id"] == 620
-        checks.append("legacy-single-query-path: 200")
+        checks.append("single-query-path: 200")
 
         limited = requests.post(
             f"{web_url}/api/search/batch",

@@ -70,6 +70,7 @@ def test_only_the_worker_entrypoint_runs_catalog_initialization_or_scheduling():
     assert "start_scheduler" not in app_source
     assert "init_db" not in start_script
     assert "scheduler_daemon" not in start_script
+    assert not (ROOT / "backend" / "scheduler_daemon.py").exists()
     assert "scheduler.py" not in start_script
     assert "&" not in start_script.split("set -eu", 1)[1].split("exec gunicorn", 1)[0]
     assert "initialize_catalog" in worker_source

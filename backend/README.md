@@ -59,14 +59,14 @@ worker 已完成目录初始化与核对（服务就绪标志为 1，数据库�
 |---|---|
 | `database_format` | 独立格式标识；只有与当前常量一致的本格式数据库才会被打开 |
 | `schema_version` / `fts_version` | 当前格式版本（均为 `1`）/ 全文索引格式版本 |
-| `service_ready` | worker 启动即先清 0；迁移、初始化、核对完成才置 1 |
+| `service_ready` | worker 启动即先清 0；初始化、核对完成才置 1 |
 | `init_status` / `init_progress` / `init_total` / `last_init_error` | 初始化可续跑状态与最近错误 |
 | `change_number` | **已完整写入**的 PICS 变更窗口编号；失败批次不推进 |
 | `last_sync_attempt_at` / `last_sync_success_at` / `last_sync_result` / `last_sync_error` | 同步可观测性；`last_sync_error` 保留失败详情，成功清空 |
 | `last_sync_unavailable_ids` / `last_sync_parked_ids` | 明确不可用/无名称和已进入持久化补偿队列的 AppID（逗号分隔，最多记录 200 个） |
 | `reconcile_running` / `reconcile_cursor` / `reconcile_task_key` / `reconcile_task_mode` / `reconcile_last_task_key` / `reconcile_last_task_mode` / `reconcile_last_completed_at` / `last_reconcile_error` | 当前核对任务的续跑游标、任务标识与持久化模式（`ReconcileMode.routine` 或 `.force`）、最近完成记录和时间 |
 
-`schema_version`/`fts_version` 的错误不会触发自动迁移；`ensure_fts()` 只根据
+`schema_version`/`database_format` 不符会被直接拒绝；`ensure_fts()` 只根据
 `fts_version` 或完整性校验结果重建 FTS 索引，不修改游戏表结构。
 
 `pending_products` 表保存无法解释、重试后仍缺失的 AppID（尝试次数、首次/最近

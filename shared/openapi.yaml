@@ -94,7 +94,7 @@ paths:
         - { name: lang, in: query, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,32}$' } }
       responses:
         '200':
-          description: 统一的单行匹配结果，同时保留 results/count 兼容别名。
+          description: 使用统一 SearchOutcome 字段的单行匹配结果。
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SearchPayload' }
@@ -144,7 +144,7 @@ paths:
   /ready:
     get:
       tags: [Internal]
-      summary: 内部就绪探针；worker 完成迁移和初始化前返回 503 not_ready
+      summary: 内部就绪探针；worker 完成初始化和核对前返回 503 not_ready
       security: []
       responses:
         '200':
@@ -182,15 +182,7 @@ components:
     SearchOutcome:
       $ref: './schemas/search-outcome.schema.json'
     SearchPayload:
-      allOf:
-        - $ref: './schemas/search-outcome.schema.json'
-        - type: object
-          properties:
-            count: { type: integer, minimum: 0 }
-            results:
-              type: array
-              items:
-                $ref: './schemas/search-outcome.schema.json#/$defs/candidate'
+      $ref: './schemas/search-outcome.schema.json'
     InternalBatchResponse:
       type: object
       required: [results, unique_queries]

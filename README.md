@@ -1,5 +1,7 @@
 # steam-namer-matcher
 
+> 当前版本：**v1.0.0-rc.1**（新的数据库格式基线；不迁移旧开发版数据库）。
+
 Steam 名称匹配工具的合并改进版：粘贴每行一个游戏名，自动/手动挑选 Steam
 游戏，并生成 `[url=...]游戏名[/url]` BBCode。
 
@@ -466,7 +468,7 @@ worker 是唯一写入和同步进程，**不要扩容 `worker` 为多个副本*
 ## 接口与文档
 
 - 公开接口：`GET /api/session`、`POST /api/verify`、`POST /api/search/batch`、
-  兼容单行 `GET /api/search`
+  单行 `GET /api/search`
 - 内部 Python（Compose 网络，Bearer `INTERNAL_API_TOKEN`）：`GET /search`、
   `POST /search/batch`、`GET /app/{id}`；存活/就绪：`GET /health`、`GET /ready`
 - 契约、错误码、限流头和字段定义：[`shared/openapi.yaml`](shared/openapi.yaml) 与
@@ -486,4 +488,4 @@ worker 是唯一写入和同步进程，**不要扩容 `worker` 为多个副本*
 - 未使用真实 Cloudflare 密钥/公开域名执行 siteverify；已用路由单测覆盖
   hostname 不匹配、会话过期/重新验证和签发 cookie，实际 Turnstile 需在演练环境
   按运维手册完成。
-- 没有读取或修改生产库、旧站点或任何线上配置；没有执行生产迁移/切换。
+- 没有读取、修改或删除任何服务器数据库、Docker 卷或线上配置；没有执行部署。
