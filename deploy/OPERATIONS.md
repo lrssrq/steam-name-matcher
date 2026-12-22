@@ -148,7 +148,7 @@ curl -sS http://127.0.0.1:3000/api/session
     exit 1
   fi
 
-  ln "$HOST_TMP" "$HOST_FILE"
+  ln -T -- "$HOST_TMP" "$HOST_FILE"
   echo "备份校验成功: $HOST_FILE (sha256=$HOST_SHA)"
 )
 ```
@@ -156,7 +156,7 @@ curl -sS http://127.0.0.1:3000/api/session
 备份脚本为每个任务创建唯一的临时文件，`PRAGMA integrity_check` 通过后用
 `os.link()` 原子发布，目标已存在时失败，不会覆盖其他任务的备份；失败时只清理
 本任务创建的临时路径。宿主机复制阶段也在同目录使用唯一临时文件，校验通过后
-用 `ln` 原子发布，已有同名文件会让第一段失败并保留原文件。JSON 报告包含
+用 `ln -T --` 原子发布，已有同名文件或目录都会让第一段失败并保留原对象。JSON 报告包含
 `apps`、`localized_names`、`schema_version`、`fts_version`、
 `change_number`、`init_progress`、`reconcile_last_completed_at`。把报告与备份一起
 存档，并复制到另一台机器或对象存储；不要只留在 Docker 卷内。可用 cron/systemd
