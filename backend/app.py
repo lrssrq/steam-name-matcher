@@ -1,6 +1,6 @@
 """Internal Flask search API.
 
-This process never initializes the catalog, migrates SQLite, or runs a sync
+This process never initializes the catalog, modifies SQLite, or runs a sync
 scheduler.  It is reachable only on the internal Compose network and requires
 the shared INTERNAL_API_TOKEN for every catalog endpoint.
 """
@@ -118,8 +118,7 @@ def _validate_lang(value) -> str | None:
 
 def _search_payload(outcome: dict) -> dict:
     payload = dict(outcome)
-    # Keep the legacy `results`/`count` aliases while exposing the unified
-    # match metadata and candidate scores alongside them.
+    # Single-line response uses the same unified candidate fields.
     payload["results"] = outcome["candidates"]
     payload["count"] = len(outcome["candidates"])
     return payload
@@ -346,7 +345,7 @@ app = create_app()
 
 if __name__ == "__main__":
     # Local development convenience only. Production uses gunicorn via
-    # start.sh and still never runs migrations or a sync scheduler here.
+    # start.sh and still never initializes the catalog or runs a scheduler here.
     app.run(
         host="127.0.0.1",
         port=int(os.environ.get("PORT", "5000")),

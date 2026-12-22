@@ -47,7 +47,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="With --reconcile, ignore the normal interval and start a new pass",
+        help=(
+            "With --reconcile, start a new strict FORCE pass "
+            "(does not skip parked IDs or recent completion)"
+        ),
     )
     args = parser.parse_args(argv)
 
@@ -59,7 +62,13 @@ def main(argv: list[str] | None = None) -> int:
     db.ensure_fts()
     try:
         if args.reconcile:
-            result = scheduler.reconcile_catalog(force=args.force)
+            result = scheduler.reconcile_catalog(
+                mode=(
+                    scheduler.ReconcileMode.FORCE
+                    if args.force
+                    else scheduler.ReconcileMode.ROUTINE
+                )
+            )
         elif args.changes:
             result = scheduler.check_changelist()
         else:

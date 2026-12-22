@@ -305,7 +305,6 @@ def test_reconcile_repairs_stale_names_and_resumes_after_chunk_failure(empty_cat
         change_number=777,
     )
     db.set_state("change_number", "777")
-    db.set_state("reconcile_required", "1")
     db.set_state("reconcile_last_completed_at", "0")
     fail_twenty = {"enabled": True}
     first_run_calls: list[int] = []
@@ -350,7 +349,6 @@ def test_reconcile_repairs_stale_names_and_resumes_after_chunk_failure(empty_cat
     assert db.get_app_by_id(30)["name"] == "Fresh 30"
     assert db.get_state("reconcile_running") == "0"
     assert db.get_state("reconcile_cursor") == "30"
-    assert db.get_state("reconcile_required") == "0"
     assert db.get_state("last_reconcile_error") == ""
     assert db.get_state("change_number") == "777"
     conn = db.get_conn(readonly=True)

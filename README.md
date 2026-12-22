@@ -21,7 +21,7 @@ Steam 名称匹配工具的合并改进版：粘贴每行一个游戏名，自�
 
 ```text
 frontend/        Next.js UI、公开 /api/* 路由、Turnstile 会话、限流、前端测试
-backend/         Flask 内部 API、SQLite 搜索/迁移、匹配策略、单个同步 worker
+backend/         Flask 内部 API、SQLite 搜索/格式校验、匹配策略、单个同步 worker
 shared/          OpenAPI、JSON Schema、请求/响应样例（接口唯一事实来源）
 tests/           后端自动化、契约/部署静态校验、真实 HTTP 冒烟脚本、基准脚本
 deploy/          Nginx 示例、运维手册、宿主机备份包装脚本
@@ -42,14 +42,15 @@ Browser ──HTTPS──> Nginx ──> Next.js web (127.0.0.1:3000)
 Steam PICS / GetAppList ───────────────> worker.py ──writes──────┘
 ```
 
-- `api` 没有 `ports`，公开网络无法直连 Python；`api` 不迁移数据库、不启动调度器。
+- `api` 没有 `ports`，公开网络无法直连 Python；`api` 不改写数据库、不启动调度器。
 - `worker` 是**唯一写入者**，负责初始化/补缺/改名核对/PICS 同步。FTS 仅在版本
   变化或完整性校验失败时重建。只有全部批次写入成功后才推进 `change_number`。
-- `web` 等待 `api` 的 `/ready` 健康检查通过；worker 初始化、升级迁移未完成时
+- `web` 等待 `api` 的 `/ready` 健康检查通过；worker 初始化、名称核对未完成时
   `/ready` 返回 503 `not_ready`。只重建/重启 web 不会启动新的同步进程。
-- 旧库升级时为 `app_localized_names` 添加幂等 `app_id` 索引，批量读取候选游戏
-  的本地化名称（不再逐候选 N+1 查询）；有完整改名核对（`reconcile_cursor`
-  可续跑），不依赖“只补缺失 ID”。
+- 数据库只接受带有当前独立格式标识、`schema_version=1` 的全新格式；
+  不自动迁移旧开发版数据库，格式不符时 worker 报错退出并保持原文件不变。
+  当前格式内置 `app_localized_names(app_id)` 等索引，候选本地化名称批量读取；
+  完整改名核对通过 `reconcile_cursor` 续跑，不依赖“只补缺失 ID”。
 
 ## 匹配语义
 
@@ -101,7 +102,7 @@ Set-Location ..
 Linux/macOS 对应把 `.venv\Scripts\python.exe` 换成 `.venv/bin/python`。前端测试
 使用 Vitest + Testing Library，包含真实组件交互：两行相同名称分别手选不同候选、
 插入新行后检查 BBCode 归属、429 保留已完成结果并只重试失败行等。后端测试包含
-价格格式、精确/模糊/同名歧义、数据库故障不触发去价、FTS/索引幂等迁移、SQL
+价格格式、精确/模糊/同名歧义、数据库故障不触发去价、FTS/索引完整性、SQL
 次数、批次失败不推进同步编号、中断续跑与改名核对、共享 Schema 样例、Compose
 静态约束和 SQLite 在线备份。
 
@@ -272,11 +273,10 @@ INTERNAL_API_TOKEN=第二条随机串
 - 强制全量刷新的严格策略会持久化为核对任务模式，并同时传入初始化补缺与名称
   核对两个阶段：尚未入库的已放行游戏也不能被跳过。若强制任务失败后普通核对
   先运行，它会按持久化的强制模式严格续跑，不能把未完成的强制任务标记为成功。
-- 旧版数据库里没有模式字段或模式不是 `force` 的强制任务完成记录不会被信任，
-  会重新执行严格核对；以 `force:` 开头但模式缺失/为 `routine` 的未完成任务也
-  强制按严格模式恢复。任务创建、严格模式升级、任务完成以及同步编号与成功状态
-  都通过 `db.set_states()` 在同一 SQLite 事务中提交，断电不会留下“任务编号已
-  写入但模式未写入”的半成品状态。
+- 核对统一使用持久化枚举 `ReconcileMode`（`routine` / `force`）；任务恢复和完成
+  记录只接受合法且一致的任务状态，状态异常会记录错误并从头重新核对。任务创建、
+  严格模式升级、任务完成以及同步编号与成功状态都通过 `db.set_states()` 在同一
+  SQLite 事务中提交，断电不会留下半成品状态。
 - 其余限制默认值见 [`.env.example`](.env.example)；`RATE_LIMIT_QUERIES` 是
   “实际唯一查询数”，不是行数，应不小于 `SEARCH_BATCH_SIZE`。**不要提交 `.env`。**
 
@@ -325,7 +325,7 @@ Compose 的三个服务分工：
 
 | 服务 | 启动命令 | 说明 |
 |---|---|---|
-| `worker` | `python -u worker.py` | 唯一写入者：迁移、初始化、补缺、改名核对、定时 PICS 同步 |
+| `worker` | `python -u worker.py` | 唯一写入者：格式校验、初始化、补缺、改名核对、定时 PICS 同步 |
 | `api` | `sh start.sh` | Flask 内部 API，只有 Compose 网络的 `expose: 5000`，没有发布端口 |
 | `web` | 独立 Node 镜像 | Next.js standalone，唯一发布到 `127.0.0.1:${WEB_PORT}` 的服务 |
 
@@ -441,7 +441,7 @@ cd /srv/steam-namer-matcher
 docker compose up -d --no-deps --build web
 ```
 
-**完整升级**（保留命名卷）：
+**更新到新版本**（仅适用于当前数据库格式的命名卷）：
 
 ```bash
 cd /srv/steam-namer-matcher
@@ -453,20 +453,15 @@ docker compose ps
 docker compose logs -f --tail=100 worker
 ```
 
-worker 是唯一迁移和同步进程，**不要扩容 `worker` 为多个副本**，也不要另外运行
-`scheduler_daemon.py` 或手工执行 `init_db.py`（维护前先停 worker）。数据只存在
-Compose 的 `catalog-data` 命名卷中；重建容器不会丢失数据，但
-`docker compose down -v` 会删除卷，除非明确要清空隔离演练环境，否则不要加 `-v`。
+worker 是唯一写入和同步进程，**不要扩容 `worker` 为多个副本**，也不要手工执行
+`init_db.py`（维护前先停 worker）。数据只存在 Compose 的 `catalog-data` 命名卷
+中；重建容器不会丢失数据，但 `docker compose down -v` 会删除卷，除非明确要清空
+隔离演练环境，否则不要加 `-v`。
 
-> 如果某台服务器曾用旧项目名 `steam-name-matcher` 启动过，改名会改变 Compose
-> 的默认项目名和卷名（`steam-namer-matcher_catalog-data`）。不要把新的空卷误当
-> 已有数据；先停写并按运维手册备份/恢复命名卷，或保留旧卷后再切换。全新服务器
-> 直接按本节从第 1 步部署即可。
-
-> 首次部署全新空库不需要“旧库迁移”。如果你要把已有旧生产库搬到新服务器，先不要
-> 按上面的空库流程启动 worker；按 [运维手册](deploy/OPERATIONS.md) 的备份与隔离
-> 卷恢复步骤，把一致性备份导入新卷并核对后再启动。不要直接复制正在使用的 SQLite
-> 文件。
+> 本发布是新的初始数据库格式，**不做旧开发版数据库迁移**。若挂载的是旧格式卷，
+> worker 会明确报 `Unsupported or incompatible catalog database ...` 并以退出码 2
+> 停止，原文件不会被修改或删除。确认旧数据无需保留后，为当前格式创建新卷重新
+> 初始化；需要留档时先按运维手册做在线备份，再把旧文件移出当前服务挂载路径。
 
 ## 接口与文档
 

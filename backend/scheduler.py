@@ -11,6 +11,7 @@ import logging
 import time
 from collections import Counter
 from datetime import datetime, timezone
+from enum import StrEnum
 from typing import Any, Callable, Iterable
 
 import config
@@ -27,6 +28,11 @@ from steam_utils import (
 logger = logging.getLogger(__name__)
 
 _client = None
+
+
+class ReconcileMode(StrEnum):
+    ROUTINE = "routine"
+    FORCE = "force"
 
 
 class IncompleteProductResponse(SteamRequestError):
@@ -297,7 +303,7 @@ def _fetch_catalog_chunk(
     client: Any = None,
     product_loader: Callable[[list[int], Any], dict] | None = None,
     retries: int | None = None,
-    allow_parked: bool = True,
+    mode: ReconcileMode = ReconcileMode.ROUTINE,
 ) -> tuple[dict, list[int]]:
     """Fetch one catalog/name-reconciliation chunk with parked-ID isolation.
 
@@ -305,13 +311,14 @@ def _fetch_catalog_chunk(
     request failures propagate.  Already-parked IDs are attempted in a
     separate batch so they can recover, but missing data or a timeout only
     updates their backoff and returns them as deferred; a healthy catalog and
-    the rest of the chunk can still make progress.  ``allow_parked=False`` is
-    used by forced full refreshes, which keep strict completeness.
+    the rest of the chunk can still make progress.  ``ReconcileMode.FORCE``
+    keeps strict completeness and never defers parked IDs.
     """
+    mode = ReconcileMode(mode)
     requested = list(dict.fromkeys(int(app_id) for app_id in app_ids))
     if not requested:
         return {}, []
-    if not allow_parked:
+    if mode == ReconcileMode.FORCE:
         return (
             _fetch_complete_chunk(
                 requested,
@@ -381,13 +388,14 @@ def initialize_catalog(
     app_list_loader: Callable[[], Iterable[int]] | None = None,
     product_loader: Callable[[list[int], Any], dict] | None = None,
     retries: int | None = None,
-    allow_parked: bool = True,
+    mode: ReconcileMode = ReconcileMode.ROUTINE,
 ) -> dict[str, Any]:
     """Initialize or resume the full catalog without interactive prompts.
 
     Progress is an index into the current Steam app list.  A second pass looks
     for any IDs missing *before* the saved index as well, then reports complete.
     """
+    mode = ReconcileMode(mode)
     db.init_db()
     all_apps = _load_with_retry(
         lambda _client: _load_app_list(app_list_loader),
@@ -420,7 +428,7 @@ def initialize_catalog(
                 client=client,
                 product_loader=product_loader,
                 retries=retries,
-                allow_parked=allow_parked,
+                mode=mode,
             )
         except IncompleteProductResponse as exc:
             db.record_pending_products(exc.missing_ids, error=str(exc))
@@ -441,9 +449,9 @@ def initialize_catalog(
             db.set_state("init_progress", min(start + len(chunk), total))
             logger.info("Catalog initialization progress: %d/%d", start + len(chunk), total)
 
-        # Fill gaps that may have been missing before an imported legacy
-        # checkpoint.  A full catalog ID check is intentionally independent of
-        # name reconciliation, which handles stale names for existing IDs.
+        # The Steam app list can change between an interrupted initialization
+        # and its resume, so the saved index is not a substitute for checking
+        # all IDs for gaps.  Name reconciliation separately handles stale names.
         missing_all = [app_id for app_id in all_apps if app_id not in existing]
         for offset in range(0, len(missing_all), config.CHUNK_SIZE):
             chunk = missing_all[offset : offset + config.CHUNK_SIZE]
@@ -473,109 +481,141 @@ def initialize_catalog(
         raise
 
 
+def _valid_reconcile_task_state(
+    task_key: str | None, mode: ReconcileMode | None
+) -> bool:
+    if mode == ReconcileMode.FORCE:
+        return bool(task_key and task_key.startswith(f"{ReconcileMode.FORCE}:"))
+    if mode == ReconcileMode.ROUTINE:
+        return task_key == "standard"
+    return False
+
+
 def reconcile_catalog(
     client: Any = None,
     *,
     product_loader: Callable[[list[int], Any], dict] | None = None,
-    force: bool = False,
     retries: int | None = None,
+    mode: ReconcileMode = ReconcileMode.ROUTINE,
     task_key: str | None = None,
 ) -> dict[str, Any]:
     """Compare existing app IDs against Steam again, resuming from a cursor.
 
-    This is the non-destructive answer to "missing ID only" backfills: an app
-    already present under a stale name is fetched and replaced when its name or
-    any localized name changed.  Unchanged rows are only read.
+    The persisted mode is the policy for the whole task: ROUTINE may defer
+    already-parked IDs, FORCE is strict in every chunk.  A task resume uses its
+    own persisted mode even when the caller is the routine worker loop.
     """
+    mode = ReconcileMode(mode)
+    if task_key is not None:
+        key_mode = (
+            ReconcileMode.FORCE
+            if task_key.startswith(f"{ReconcileMode.FORCE}:")
+            else ReconcileMode.ROUTINE
+        )
+        if not _valid_reconcile_task_state(task_key, key_mode):
+            raise ValueError(f"invalid reconciliation task key: {task_key!r}")
+        if key_mode != mode:
+            raise ValueError(
+                f"reconciliation task key {task_key!r} conflicts with mode {mode.value!r}"
+            )
+
     now = int(time.time())
     running = db.get_state("reconcile_running") == "1"
     current_task = db.get_state("reconcile_task_key")
-    stored_mode = db.get_state("reconcile_task_mode")
-    # A force: task key always wins over a missing/inconsistent routine mode
-    # (legacy or interrupted state).  Never downgrade an outstanding forced
-    # task to the permissive routine policy.
-    current_mode = (
-        "force"
-        if (current_task or "").startswith("force:")
-        else (stored_mode or "routine")
-    )
-    requested_mode = (
-        "force" if force or (task_key or "").startswith("force:") else "routine"
-    )
-    start_new = False
+    stored_mode_raw = db.get_state("reconcile_task_mode")
+    try:
+        current_mode: ReconcileMode | None = ReconcileMode(stored_mode_raw or "")
+    except ValueError:
+        current_mode = None
 
+    corrupt_state = False
+    if running and not _valid_reconcile_task_state(current_task, current_mode):
+        logger.error(
+            "Invalid reconciliation task state (task=%r, mode=%r); "
+            "discarding it and starting a fresh %s task from cursor 0",
+            current_task,
+            stored_mode_raw,
+            mode.value,
+        )
+        running = False
+        corrupt_state = True
+
+    start_new = False
     if running:
-        if task_key is not None and current_task != task_key:
+        active_task = current_task
+        active_mode = current_mode
+        if task_key is not None and task_key != active_task:
             logger.info(
                 "Starting reconciliation task %s; discarding cursor %s of task %r",
                 task_key,
                 db.get_state("reconcile_cursor"),
-                current_task,
+                active_task,
             )
             start_new = True
             active_task = task_key
-            active_mode = requested_mode
-        elif requested_mode == "force" and current_mode != "force":
-            active_task = (
-                task_key if task_key is not None else (current_task or "standard")
-            )
+            active_mode = mode
+        elif (
+            task_key is None
+            and mode == ReconcileMode.FORCE
+            and active_mode != ReconcileMode.FORCE
+        ):
+            active_task = f"force:manual:{time.time_ns()}"
+            active_mode = ReconcileMode.FORCE
+            start_new = True
             logger.info(
-                "Escalating reconciliation task %s to strict force mode; "
+                "Escalating routine reconciliation to strict force task %s; "
                 "discarding cursor %s",
                 active_task,
                 db.get_state("reconcile_cursor"),
             )
-            start_new = True
-            active_mode = "force"
         else:
-            active_task = (
-                task_key if task_key is not None else (current_task or "standard")
-            )
-            # The persisted task mode decides strictness, not this call's
-            # ``force`` argument.  A routine resume must never certify an
-            # incomplete forced task by skipping parked IDs.
-            active_mode = current_mode
-            updates: dict[str, object] = {}
-            if current_task != active_task:
-                updates["reconcile_task_key"] = active_task
-            if db.get_state("reconcile_task_mode") != active_mode:
-                updates["reconcile_task_mode"] = active_mode
-            if updates:
-                db.set_states(updates)
             cursor = int(db.get_state("reconcile_cursor") or 0)
             logger.info(
-                "Resuming catalog reconciliation task %s (%s) from app_id > %d",
+                "Resuming catalog reconciliation task %s (mode=%s) from app_id > %d",
                 active_task,
-                active_mode,
+                active_mode.value,
                 cursor,
             )
     else:
         last_task = db.get_state("reconcile_last_task_key")
-        last_completed = int(db.get_state("reconcile_last_completed_at") or 0)
-        last_mode = db.get_state("reconcile_last_task_mode")
-        force_task = (task_key or "").startswith("force:")
-        completed_ok = (
-            task_key is not None
+        last_completed_raw = db.get_state("reconcile_last_completed_at")
+        try:
+            last_completed = int(last_completed_raw or 0)
+        except ValueError:
+            last_completed = 0
+        try:
+            last_mode: ReconcileMode | None = ReconcileMode(
+                db.get_state("reconcile_last_task_mode") or ""
+            )
+        except ValueError:
+            last_mode = None
+        if not last_task or last_mode is None:
+            last_completed = 0
+
+        if (
+            not corrupt_state
+            and task_key is not None
             and last_task == task_key
+            and last_mode == mode
             and last_completed > 0
-            and (not force_task or last_mode == "force")
-        )
-        if completed_ok:
+        ):
             logger.info("Reconciliation task %s already completed; skipping", task_key)
             return {"status": "skipped", "checked": 0, "changed": 0}
-        if task_key is not None and last_task == task_key and last_completed > 0:
-            logger.warning(
-                "Ignoring completion record for task %s with mode %r; "
-                "strict recheck required",
-                task_key,
-                last_mode,
-            )
-        required = db.get_state("reconcile_required") == "1"
-        if not force and not required and now - last_completed < config.RECONCILE_INTERVAL_SECONDS:
+        if (
+            not corrupt_state
+            and mode == ReconcileMode.ROUTINE
+            and now - last_completed < config.RECONCILE_INTERVAL_SECONDS
+        ):
             return {"status": "skipped", "checked": 0, "changed": 0}
+
         start_new = True
-        active_task = task_key if task_key is not None else "standard"
-        active_mode = requested_mode
+        active_mode = mode
+        if task_key is not None:
+            active_task = task_key
+        elif mode == ReconcileMode.ROUTINE:
+            active_task = "standard"
+        else:
+            active_task = f"force:manual:{time.time_ns()}"
 
     if start_new:
         db.set_states(
@@ -584,7 +624,7 @@ def reconcile_catalog(
                 "reconcile_cursor": "0",
                 "reconcile_started_at": str(now),
                 "reconcile_task_key": active_task,
-                "reconcile_task_mode": active_mode,
+                "reconcile_task_mode": active_mode.value,
             }
         )
         cursor = 0
@@ -602,9 +642,7 @@ def reconcile_catalog(
                     client=client,
                     product_loader=product_loader,
                     retries=retries,
-                    # The persisted task mode decides whether parked IDs may
-                    # be deferred.  Forced task resumes stay strict too.
-                    allow_parked=active_mode != "force",
+                    mode=active_mode,
                 )
             except IncompleteProductResponse as exc:
                 # Strict for this attempt, but accumulate the per-ID attempts so
@@ -637,9 +675,8 @@ def reconcile_catalog(
         db.set_states(
             {
                 "reconcile_running": "0",
-                "reconcile_required": "0",
                 "reconcile_last_task_key": active_task,
-                "reconcile_last_task_mode": active_mode,
+                "reconcile_last_task_mode": active_mode.value,
                 "reconcile_last_completed_at": str(int(time.time())),
                 "last_reconcile_error": "",
             }
@@ -675,13 +712,13 @@ def _perform_force_refresh(
             retries=retries,
             # Forced refresh is all-or-nothing in both phases, including IDs
             # not yet present in the database (reconcile cannot see those).
-            allow_parked=False,
+            mode=ReconcileMode.FORCE,
         )
     reconcile_result = reconcile_catalog(
         client=client,
         product_loader=product_loader,
-        force=True,
         retries=retries,
+        mode=ReconcileMode.FORCE,
         task_key=task_key,
     )
     return {"init": init_result, "reconcile": reconcile_result}
@@ -834,7 +871,7 @@ def check_changelist(
                     client=client,
                     product_loader=product_loader,
                     retries=retries,
-                    allow_parked=True,
+                    mode=ReconcileMode.ROUTINE,
                 )
             except IncompleteProductResponse as exc:
                 attempts = db.record_pending_products(

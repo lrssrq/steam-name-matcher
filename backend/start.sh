@@ -1,5 +1,5 @@
 #!/bin/sh
-# API-only entrypoint. It deliberately does not initialize, migrate, backfill,
+# API-only entrypoint. It deliberately does not initialize, modify, backfill,
 # or start a scheduler. The dedicated worker service owns all catalog writes.
 set -eu
 export PYTHONUNBUFFERED=1

@@ -1,6 +1,6 @@
 """Unified matching policy: exact names first, then one optional trailing price.
 
-All callers (legacy single search and batch search) use this module, so price
+All callers (single-line and batch search) use this module, so price
 detection, match classification and ranking cannot drift between endpoints.
 """
 from __future__ import annotations

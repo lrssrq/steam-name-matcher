@@ -1,9 +1,13 @@
-"""SQLite storage, compatibility migrations, and ranked catalog lookups.
+"""SQLite catalog storage, format validation, FTS, and ranked lookups.
 
 The database is shared by one writer (the worker) and one or more read-only API
 processes.  This module intentionally does not swallow SQLite failures: a
 catalog lookup error must never be presented as "no match", because callers may
 otherwise strip digits from a real title and select the wrong game.
+
+This release defines a single current catalog format.  Older or unknown files
+are never migrated or modified in place: ``init_db`` raises
+``DatabaseFormatError`` and the operator must start from a fresh volume.
 """
 from __future__ import annotations
 
@@ -20,11 +24,15 @@ import config
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "4"
-# Keep the old value until the indexed representation itself changes.  A
-# unified release that only adds an app_id index must not force a full FTS
-# rebuild on an existing database.
-FTS_VERSION = "2"
+SCHEMA_VERSION = "1"
+FTS_VERSION = "1"
+# Independent from the historical schema_version numbering.  A pre-release
+# database may also have called itself "version 1"; only this marker identifies
+# the current catalog format.
+DATABASE_FORMAT = "steam-namer-matcher-catalog-v1"
+# SQLite file-header application id ("SNM1") so a wrong volume mount is rejected
+# even before looking at any table.
+DATABASE_APPLICATION_ID = 0x534E4D31
 
 _FTS_SPECIAL = re.compile(r'["*+\-():^]')
 _ALPHA_NUM = re.compile(r"(?<=[a-zA-Z])(?=\d)|(?<=\d)(?=[a-zA-Z])")
@@ -37,12 +45,62 @@ class DatabaseUnavailable(RuntimeError):
     """The catalog database is missing, locked, or otherwise unreadable."""
 
 
-def _normalize_fts(text: str) -> str:
-    """Normalize text for the existing trigram FTS index.
+class DatabaseFormatError(RuntimeError):
+    """The file is not a database created by this catalog format release."""
 
-    This is deliberately unchanged from the legacy backend so an upgraded
-    database with a matching FTS version can keep its existing index.
+
+_SCHEMA_STATEMENTS = (
     """
+    CREATE TABLE IF NOT EXISTS apps (
+        app_id        INTEGER PRIMARY KEY,
+        name          TEXT,
+        name_key      TEXT,
+        change_number INTEGER DEFAULT 0,
+        updated_at    TEXT DEFAULT (datetime('now'))
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS app_localized_names (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        app_id   INTEGER NOT NULL,
+        lang     TEXT,
+        name     TEXT,
+        name_key TEXT,
+        FOREIGN KEY (app_id) REFERENCES apps(app_id)
+    )
+    """,
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS apps_fts USING fts5(
+        name,
+        localized_names,
+        tokenize='trigram'
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS state (
+        key   TEXT PRIMARY KEY,
+        value TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS pending_products (
+        app_id          INTEGER PRIMARY KEY,
+        change_number   INTEGER,
+        attempts        INTEGER NOT NULL DEFAULT 1,
+        first_seen      TEXT NOT NULL DEFAULT (datetime('now')),
+        last_attempt    TEXT NOT NULL DEFAULT (datetime('now')),
+        next_attempt_at INTEGER NOT NULL DEFAULT 0,
+        last_error      TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_app_localized_names_app_id ON app_localized_names(app_id)",
+    "CREATE INDEX IF NOT EXISTS idx_apps_name_key ON apps(name_key)",
+    "CREATE INDEX IF NOT EXISTS idx_app_localized_names_name_key ON app_localized_names(name_key)",
+)
+
+
+def _normalize_fts(text: str) -> str:
+    """Normalize text for the trigram FTS index."""
     text = _STRIP_SYMBOLS.sub(" ", text or "")
     text = _CAMEL.sub(" ", text)
     text = _ALPHA_NUM.sub(" ", text)
@@ -107,108 +165,81 @@ def _delete_pending_ids_in_conn(
     return removed
 
 
-def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+def _table_names(conn: sqlite3.Connection) -> set[str]:
+    return {
+        row["name"]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"
+        ).fetchall()
+    }
 
 
-def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
-    if column not in _table_columns(conn, table):
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+def _database_format_problem(conn: sqlite3.Connection) -> str | None:
+    """Return a reason string if this is not the current catalog format."""
+    application_id = conn.execute("PRAGMA application_id").fetchone()[0]
+    if application_id != DATABASE_APPLICATION_ID:
+        return f"application_id={application_id}"
+    required_tables = {
+        "apps",
+        "app_localized_names",
+        "apps_fts",
+        "state",
+        "pending_products",
+    }
+    missing = sorted(required_tables - _table_names(conn))
+    if missing:
+        return f"missing tables={','.join(missing)}"
+    format_id = _state_in_conn(conn, "database_format")
+    if format_id != DATABASE_FORMAT:
+        return f"database_format={format_id!r}"
+    if _state_in_conn(conn, "schema_version") != SCHEMA_VERSION:
+        return f"schema_version={_state_in_conn(conn, 'schema_version')!r}"
+    return None
 
 
-def _backfill_exact_keys(conn: sqlite3.Connection) -> None:
-    rows = conn.execute(
-        "SELECT app_id, name FROM apps WHERE name IS NOT NULL AND name_key IS NULL"
-    ).fetchall()
-    if rows:
-        conn.executemany(
-            "UPDATE apps SET name_key = ? WHERE app_id = ?",
-            [
-                (comparison_key(row["name"]) or None, row["app_id"])
-                for row in rows
-            ],
-        )
-    localized = conn.execute(
-        "SELECT id, name FROM app_localized_names WHERE name IS NOT NULL AND name_key IS NULL"
-    ).fetchall()
-    if localized:
-        conn.executemany(
-            "UPDATE app_localized_names SET name_key = ? WHERE id = ?",
-            [
-                (comparison_key(row["name"]) or None, row["id"])
-                for row in localized
-            ],
-        )
+def _create_schema(conn: sqlite3.Connection) -> None:
+    for statement in _SCHEMA_STATEMENTS:
+        conn.execute(statement)
 
 
 def init_db() -> None:
-    """Create tables and apply idempotent, in-place compatibility migrations.
+    """Create the current format on an empty file or validate an existing one.
 
-    Existing tables and sync state are preserved.  This function is only called
-    by the dedicated worker or explicit maintenance CLI, never by the API.
+    No ALTER TABLE/backfill/auto-migration is performed.  An existing file with
+    a different format is rejected untouched so a wrong volume mount cannot
+    damage an old catalog.  Only the dedicated worker/maintenance CLI call this.
     """
     conn = get_conn()
     try:
+        has_tables = bool(_table_names(conn))
+        if has_tables:
+            problem = _database_format_problem(conn)
+            if problem is not None:
+                raise DatabaseFormatError(
+                    "Unsupported or incompatible catalog database "
+                    f"({problem}); use a new empty volume. The existing file "
+                    "was not modified."
+                )
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("BEGIN")
+            _create_schema(conn)
+            conn.commit()
+            return
+
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS apps (
-                app_id      INTEGER PRIMARY KEY,
-                name        TEXT,
-                change_number INTEGER DEFAULT 0,
-                updated_at  TEXT DEFAULT (datetime('now'))
-            );
-
-            CREATE TABLE IF NOT EXISTS app_localized_names (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                app_id      INTEGER NOT NULL,
-                lang        TEXT,
-                name        TEXT,
-                FOREIGN KEY (app_id) REFERENCES apps(app_id)
-            );
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS apps_fts USING fts5(
-                name,
-                localized_names,
-                tokenize='trigram'
-            );
-
-            CREATE TABLE IF NOT EXISTS state (
-                key   TEXT PRIMARY KEY,
-                value TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS pending_products (
-                app_id        INTEGER PRIMARY KEY,
-                change_number INTEGER,
-                attempts      INTEGER NOT NULL DEFAULT 1,
-                first_seen    TEXT NOT NULL DEFAULT (datetime('now')),
-                last_attempt  TEXT NOT NULL DEFAULT (datetime('now')),
-                next_attempt_at INTEGER NOT NULL DEFAULT 0,
-                last_error    TEXT
-            );
-            """
-        )
-        _ensure_column(conn, "apps", "name_key", "TEXT")
-        _ensure_column(conn, "app_localized_names", "name_key", "TEXT")
-        _ensure_column(conn, "pending_products", "next_attempt_at", "INTEGER NOT NULL DEFAULT 0")
-        _backfill_exact_keys(conn)
-        # The localized-name join is now served by app_id rather than one
-        # query per candidate.  IF NOT EXISTS makes this migration repeatable.
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_app_localized_names_app_id "
-            "ON app_localized_names(app_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_apps_name_key ON apps(name_key)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_app_localized_names_name_key "
-            "ON app_localized_names(name_key)"
-        )
+        conn.execute("BEGIN")
+        _create_schema(conn)
+        _set_state_in_conn(conn, "database_format", DATABASE_FORMAT)
         _set_state_in_conn(conn, "schema_version", SCHEMA_VERSION)
+        _set_state_in_conn(conn, "fts_version", FTS_VERSION)
+        conn.execute(f"PRAGMA application_id = {DATABASE_APPLICATION_ID}")
         conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -725,7 +756,7 @@ def search_fuzzy(
 
 
 def search(query: str, lang: str | None = None, limit: int = 20) -> list[dict]:
-    """Legacy-compatible fuzzy-only lookup (used by diagnostics/benchmarks)."""
+    """Fuzzy lookup convenience used by diagnostics and benchmarks."""
     if not query or not query.strip():
         return []
     rows = find_exact_matches(query, lang=lang)
@@ -1060,9 +1091,8 @@ def readiness() -> tuple[bool, str]:
     except sqlite3.Error:
         return False, "database_unavailable"
     try:
-        schema_version = _state_in_conn(conn, "schema_version")
-        if schema_version != SCHEMA_VERSION:
-            return False, "migrating"
+        if _database_format_problem(conn) is not None:
+            return False, "unsupported_format"
         if _state_in_conn(conn, "service_ready") != "1":
             return False, "initializing"
         # A flag alone is not proof of a usable catalog.  An initialization

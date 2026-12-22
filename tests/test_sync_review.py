@@ -24,7 +24,8 @@ def test_force_does_not_skip_earlier_ids_after_interrupt():
             return {}
         return {i:product('Old') for i in ids}
     with pytest.raises(scheduler.IncompleteProductResponse):
-        scheduler.reconcile_catalog(client=object(),product_loader=interrupted,force=True,retries=0)
+        scheduler.reconcile_catalog(client=object(),product_loader=interrupted,
+            mode=scheduler.ReconcileMode.FORCE,retries=0)
     assert db.get_state('reconcile_cursor')=='2'
     outcome=scheduler.check_changelist(client=object(),retries=0,
         app_list_loader=lambda:[1,2,3],
@@ -78,4 +79,3 @@ def test_park_threshold_is_per_app(monkeypatch):
         pass
     print('threshold:',db.get_state('change_number'),db.get_state('last_sync_parked_ids'))
     assert db.get_state('change_number')=='100'
-

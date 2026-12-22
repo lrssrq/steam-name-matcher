@@ -1,4 +1,4 @@
-"""Single worker process: migrations, bootstrap, reconciliation, and PICS sync.
+"""Single worker process: database preparation, bootstrap, reconciliation, sync.
 
 Start exactly one instance of this process (Compose does so).  It is the only
 component that writes the shared SQLite volume in normal operation.
@@ -10,7 +10,6 @@ import gevent.monkey
 gevent.monkey.patch_all()
 
 import logging  # noqa: E402
-import sqlite3  # noqa: E402
 import time  # noqa: E402
 
 import config  # noqa: E402
@@ -20,76 +19,23 @@ import scheduler  # noqa: E402
 logger = logging.getLogger(__name__)
 
 
-def _inspect_and_mark_not_ready() -> dict:
-    """Read prior metadata and clear readiness before any migration begins."""
-    meta = {
-        "schema_version": None,
-        "had_catalog": False,
-        "last_reconcile_completed": None,
-    }
-    try:
-        conn = db.get_conn()
-    except sqlite3.Error:
-        return meta
-    try:
-        tables = {
-            row["name"]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            ).fetchall()
-        }
-        if "state" in tables:
-            row = conn.execute(
-                "SELECT value FROM state WHERE key = 'schema_version'"
-            ).fetchone()
-            meta["schema_version"] = row["value"] if row else None
-            row = conn.execute(
-                "SELECT value FROM state WHERE key = 'reconcile_last_completed_at'"
-            ).fetchone()
-            meta["last_reconcile_completed"] = row["value"] if row else None
-            conn.execute(
-                """
-                INSERT INTO state (key, value) VALUES ('service_ready', '0')
-                ON CONFLICT(key) DO UPDATE SET value = '0'
-                """
-            )
-            conn.commit()
-        if "apps" in tables:
-            meta["had_catalog"] = (
-                conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0] > 0
-            )
-    except sqlite3.Error:
-        logger.warning("Could not inspect previous catalog metadata", exc_info=True)
-    finally:
-        conn.close()
-    return meta
-
-
 def bootstrap() -> dict:
     """Reach a consistent, search-ready catalog or raise for a later retry."""
-    previous = _inspect_and_mark_not_ready()
+    # Validates the format first and creates the complete schema on an empty
+    # file.  Incompatible existing files raise DatabaseFormatError untouched.
     db.init_db()
+    db.set_state("service_ready", "0")
     rebuilt_fts = db.ensure_fts()
-
-    need_reconcile = bool(
-        previous["had_catalog"]
-        and (
-            previous["schema_version"] != db.SCHEMA_VERSION
-            or previous["last_reconcile_completed"] is None
-        )
-    )
-    if need_reconcile:
-        db.set_state("reconcile_required", "1")
+    had_catalog = db.count_apps() > 0
 
     # Capture this before GetAppList/full bootstrap.  It is the starting point
     # for catching up changes that occur while the large catalog is loading,
     # and it stays persisted if bootstrap is interrupted and retried.
     baseline_change = scheduler.capture_change_baseline()
     init_result = scheduler.initialize_catalog()
-    if not previous["had_catalog"]:
+    if not had_catalog:
         # A fresh full initialization has just fetched every name.  Existing
-        # catalogs instead need the reconciliation pass below because an old
-        # worker could have skipped a rename without missing the app ID.
+        # catalogs instead use the normal reconciliation schedule below.
         db.set_state("reconcile_last_completed_at", str(int(time.time())))
     reconcile_result = scheduler.reconcile_catalog()
     if db.count_apps() == 0:
@@ -112,7 +58,6 @@ def bootstrap() -> dict:
         "catch_up": catch_up_result,
         "reconcile": reconcile_result,
         "fts_rebuilt": rebuilt_fts,
-        "reconciled_legacy_metadata": need_reconcile,
     }
     logger.info("Worker bootstrap complete: %s", summary)
     return summary
@@ -136,6 +81,12 @@ def main() -> None:
         try:
             bootstrap()
             break
+        except db.DatabaseFormatError as exc:
+            logger.error(
+                "Unsupported catalog database format; refusing to modify it: %s",
+                exc,
+            )
+            raise SystemExit(2) from exc
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise

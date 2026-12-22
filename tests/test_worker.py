@@ -165,3 +165,55 @@ def test_worker_bootstrap_refuses_to_mark_an_empty_catalog_ready(tmp_path):
         assert flag is None or flag[0] != "1"
     finally:
         conn.close()
+
+
+def test_worker_exits_without_modifying_an_incompatible_database(tmp_path):
+    database = tmp_path / "old-format.db"
+    conn = sqlite3.connect(database)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE apps (app_id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO apps (app_id, name) VALUES (620, 'Legacy Portal');
+            INSERT INTO state (key, value) VALUES ('schema_version', '4');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    env = os.environ.copy()
+    env["DATABASE"] = str(database)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(ROOT / "backend"), env.get("PYTHONPATH", "")]
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", "import worker; worker.main()"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    combined = completed.stdout + completed.stderr
+
+    assert completed.returncode == 2, combined
+    assert "Unsupported catalog database format" in combined
+    conn = sqlite3.connect(database)
+    try:
+        tables = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "pending_products" not in tables
+        assert conn.execute("SELECT name FROM apps WHERE app_id = 620").fetchone()[0] == "Legacy Portal"
+        assert conn.execute(
+            "SELECT value FROM state WHERE key = 'schema_version'"
+        ).fetchone()[0] == "4"
+        assert conn.execute(
+            "SELECT value FROM state WHERE key = 'service_ready'"
+        ).fetchone() is None
+    finally:
+        conn.close()

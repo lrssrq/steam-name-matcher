@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
+
 import db
 
 
@@ -24,7 +26,37 @@ def test_localized_names_app_id_index_is_created_and_used(catalog):
         conn.close()
 
 
-def test_legacy_database_migrates_in_place_and_keeps_sync_state(test_config):
+def test_first_init_creates_complete_current_format(test_config):
+    db.init_db()
+    db.init_db()
+    conn = db.get_conn(readonly=True)
+    try:
+        assert conn.execute("PRAGMA application_id").fetchone()[0] == db.DATABASE_APPLICATION_ID
+        assert db.get_state("database_format", conn) == db.DATABASE_FORMAT
+        assert db.get_state("schema_version", conn) == db.SCHEMA_VERSION == "1"
+        assert db.get_state("fts_version", conn) == db.FTS_VERSION == "1"
+        apps_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(apps)").fetchall()
+        }
+        localized_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(app_localized_names)").fetchall()
+        }
+        pending_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(pending_products)").fetchall()
+        }
+        assert {"app_id", "name", "name_key", "change_number", "updated_at"} <= apps_columns
+        assert {"id", "app_id", "lang", "name", "name_key"} <= localized_columns
+        assert "next_attempt_at" in pending_columns
+        assert "idx_app_localized_names_app_id" in _index_names(conn, "app_localized_names")
+        assert db._database_format_problem(conn) is None
+    finally:
+        conn.close()
+    assert db.ensure_fts() is False
+
+
+def test_existing_legacy_database_is_rejected_without_modification(test_config):
     conn = sqlite3.connect(test_config.DATABASE)
     conn.executescript(
         """
@@ -64,6 +96,7 @@ def test_legacy_database_migrates_in_place_and_keeps_sync_state(test_config):
     conn.executemany(
         "INSERT INTO state (key, value) VALUES (?, ?)",
         [
+            ("schema_version", "1"),
             ("change_number", "12345"),
             ("init_progress", "77"),
             ("fts_version", db.FTS_VERSION),
@@ -72,8 +105,8 @@ def test_legacy_database_migrates_in_place_and_keeps_sync_state(test_config):
     conn.commit()
     conn.close()
 
-    db.init_db()
-    db.init_db()
+    with pytest.raises(db.DatabaseFormatError, match="application_id"):
+        db.init_db()
 
     conn = db.get_conn(readonly=True)
     try:
@@ -81,15 +114,10 @@ def test_legacy_database_migrates_in_place_and_keeps_sync_state(test_config):
         localized_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(app_localized_names)")
         }
-        assert "name_key" in app_columns
-        assert "name_key" in localized_columns
-        assert "idx_app_localized_names_app_id" in _index_names(conn, "app_localized_names")
-        assert conn.execute(
-            "SELECT name_key, change_number FROM apps WHERE app_id = 620"
-        ).fetchone()["name_key"] == "portal2"
-        assert conn.execute(
-            "SELECT name_key FROM app_localized_names WHERE app_id = 620"
-        ).fetchone()["name_key"] == "传送门2"
+        assert "name_key" not in app_columns
+        assert "name_key" not in localized_columns
+        assert conn.execute("PRAGMA application_id").fetchone()[0] == 0
+        assert db.get_state("database_format", conn) is None
         assert conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM app_localized_names").fetchone()[0] == 1
         assert db.get_state("change_number", conn) == "12345"
@@ -97,9 +125,48 @@ def test_legacy_database_migrates_in_place_and_keeps_sync_state(test_config):
         assert db.get_state("fts_version", conn) == db.FTS_VERSION
     finally:
         conn.close()
+    assert db.readiness() == (False, "unsupported_format")
 
-    # Matching format version and valid row count: no forced full rebuild.
-    assert db.ensure_fts() is False
+
+def test_current_schema_version_without_independent_format_marker_is_rejected(
+    test_config,
+):
+    db.init_db()
+    db.insert_app(620, "Portal 2", {"schinese": "传送门2"})
+    conn = db.get_conn()
+    try:
+        conn.execute("DELETE FROM state WHERE key = 'database_format'")
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(db.DatabaseFormatError, match="database_format"):
+        db.init_db()
+    conn = db.get_conn(readonly=True)
+    try:
+        assert db.get_state("database_format", conn) is None
+        assert db.get_state("schema_version", conn) == db.SCHEMA_VERSION
+        assert conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0] == 1
+    finally:
+        conn.close()
+    assert db.readiness() == (False, "unsupported_format")
+
+
+def test_set_states_rolls_back_every_key_on_failure(test_config, monkeypatch):
+    db.init_db()
+    db.set_states({"probe_a": "old", "probe_b": "old"})
+    original = db._set_state_in_conn
+
+    def fail_on_b(conn, key, value):
+        original(conn, key, value)
+        if key == "probe_b":
+            raise RuntimeError("simulated power cut inside state transaction")
+
+    monkeypatch.setattr(db, "_set_state_in_conn", fail_on_b)
+    with pytest.raises(RuntimeError, match="power cut"):
+        db.set_states({"probe_a": "new", "probe_b": "new", "probe_c": "new"})
+    assert db.get_state("probe_a") == "old"
+    assert db.get_state("probe_b") == "old"
+    assert db.get_state("probe_c") is None
 
 
 def test_repeated_init_does_not_duplicate_rows_or_state(catalog):

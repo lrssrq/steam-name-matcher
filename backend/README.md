@@ -1,33 +1,41 @@
 # Backend — Flask 内部 API + 单 worker
 
-后端统一计算价格识别、匹配类型与排序。完整
-架构、环境变量和部署说明见[仓库根 README](../README.md) 与
-[运维手册](../deploy/OPERATIONS.md)。
+后端统一计算价格识别、匹配类型与排序。完整架构、环境变量和部署说明见
+[仓库根 README](../README.md) 与[运维手册](../deploy/OPERATIONS.md)。
 
 ## 入口
 
 | 命令 | 用途 |
 |---|---|
-| `sh start.sh` | 仅 Gunicorn API；不做迁移/初始化/同步。Compose 的 `api` |
-| `python -u worker.py` | **唯一**的迁移、初始化、补缺、改名核对和定时同步进程。Compose 的 `worker` |
-| `python app.py` | 本地开发用 Flask 服务器（仅监听 127.0.0.1；不迁移/不同步） |
+| `sh start.sh` | 仅 Gunicorn API；不改写数据库、不初始化、不同步。Compose 的 `api` |
+| `python -u worker.py` | **唯一**的常驻写入者：格式校验、初始化、补缺、改名核对和定时同步。Compose 的 `worker` |
+| `python app.py` | 本地开发用 Flask 服务器（仅监听 127.0.0.1；不初始化/不同步） |
 | `python init_db.py` | 非交互维护 CLI；正常运行请停 worker 后使用 |
-| `python init_db.py --reconcile [--force]` | 续跑/强制执行全量改名核对（按 `reconcile_cursor`） |
+| `python init_db.py --reconcile [--force]` | 续跑普通核对；`--force` 从游标 0 开始一次严格强制核对 |
 | `python init_db.py --changes` | 手动执行一次 PICS 变更窗口（失败不推进编号） |
 | `python backup_sqlite.py --source ... --output ...` | WAL 安全在线备份 + 完整性/计数报告 |
-| `python scheduler_daemon.py` | 兼容旧部署脚本，内部直接委托 `worker.main()`，不要与 `worker.py` 同时运行 |
 
 `INTERNAL_API_TOKEN` 必填且至少 32 字符；`/search`、`/search/batch`、`/app/<id>`
 需要 `Authorization: Bearer ...`，`/health` 是进程存活探针，`/ready` 才表示
-worker 已完成迁移/初始化/核对（`service_ready=1` 且 schema 正确）。缺失 token
-或目录未就绪时返回 503，不会返回空搜索结果。
+worker 已完成目录初始化与核对（服务就绪标志为 1，数据库为当前格式且目录/FTS
+非空）。缺失 token、格式不符或目录未就绪时返回 503，不会返回空搜索结果。
 
-## 环境变量
+## 数据库格式基线
 
-见[根 `.env.example`](../.env.example)。Compose 对 API 与 worker 显式设置
-`DATABASE=/data/steam_names.db`。本地开发至少设置 `DATABASE`、
-`INTERNAL_API_TOKEN`；worker 还需要 Steam 网络（可选 `STEAM_API_KEY`、
-`USE_PROXY`/`HTTP_PROXY`），自己设置 `CHUNK_SIZE`、重试参数与同步间隔。
+当前版本只使用一种完整数据库格式，不做旧版数据库迁移、字段回填或在线升级。
+`db.init_db()` 的行为：
+
+- 空文件：在一个事务内创建完整表结构与索引，写入
+  `database_format=steam-namer-matcher-catalog-v1`、`schema_version=1`、
+  `fts_version=1`，并设置 SQLite 文件头 `application_id=0x534e4d31`。
+- 当前格式：校验格式标识和 schema 版本后幂等打开；可重复调用，不重复插行。
+- 其他任何已有数据库：抛出 `DatabaseFormatError`，不创建表、不修改字段、不改
+  行或状态。worker 会明确记录错误并以退出码 2 停止，API `/ready` 返回
+  `not_ready` 且原因 `unsupported_format`。
+
+因此误挂旧开发版数据卷不会破坏原文件；确认无需保留后，应使用全新的空卷重新
+初始化。SQLite WAL、事务、索引、FTS 完整性校验/重建、在线备份仍是当前格式的
+正常运行能力。
 
 ## 测试与维护
 
@@ -39,61 +47,58 @@ worker 已完成迁移/初始化/核对（`service_ready=1` 且 schema 正确）
 
 - 匹配策略/价格/DB 服务测试：`tests/test_matching.py`
 - API 鉴权、就绪、限流边界与错误：`tests/test_api.py`
-- 迁移、索引、N+1 与 FTS：`tests/test_db.py`
+- 当前格式创建/拒绝旧库、索引、N+1 与 FTS：`tests/test_db.py`
 - 同步中断/重试/改名核对：`tests/test_sync.py`
 - 共享接口契约与部署静态检查：`tests/test_contract.py`、`tests/test_deploy_config.py`
-- 只读快照旧版/新版性能对比：`tests/benchmarks/compare_search.py`
+- 补偿队列、重启恢复和强制刷新边界：`tests/test_sync_*.py`、`tests/test_force_*.py`、
+  `tests/test_parked_boundaries.py`
 
 ## 状态键（`state` 表）
 
 | Key | 含义 |
 |---|---|
-| `schema_version` / `fts_version` | 兼容迁移版本 / 全文索引格式版本 |
+| `database_format` | 独立格式标识；只有与当前常量一致的本格式数据库才会被打开 |
+| `schema_version` / `fts_version` | 当前格式版本（均为 `1`）/ 全文索引格式版本 |
 | `service_ready` | worker 启动即先清 0；迁移、初始化、核对完成才置 1 |
 | `init_status` / `init_progress` / `init_total` / `last_init_error` | 初始化可续跑状态与最近错误 |
 | `change_number` | **已完整写入**的 PICS 变更窗口编号；失败批次不推进 |
 | `last_sync_attempt_at` / `last_sync_success_at` / `last_sync_result` / `last_sync_error` | 同步可观测性；`last_sync_error` 保留失败详情，成功清空 |
 | `last_sync_unavailable_ids` / `last_sync_parked_ids` | 明确不可用/无名称和已进入持久化补偿队列的 AppID（逗号分隔，最多记录 200 个） |
-| `reconcile_running` / `reconcile_cursor` / `reconcile_required` / `reconcile_task_key` / `reconcile_task_mode` / `reconcile_last_task_key` / `reconcile_last_task_mode` / `reconcile_last_completed_at` / `last_reconcile_error` | 全量改名核对的续跑游标、任务标识、持久化严格模式（`force`/`routine`）与时间；新的强制刷新任务不复用旧任务的游标，同一任务失败重试才续跑，恢复时由持久化模式而不是本次调用参数决定严格性 |
+| `reconcile_running` / `reconcile_cursor` / `reconcile_task_key` / `reconcile_task_mode` / `reconcile_last_task_key` / `reconcile_last_task_mode` / `reconcile_last_completed_at` / `last_reconcile_error` | 当前核对任务的续跑游标、任务标识与持久化模式（`ReconcileMode.routine` 或 `.force`）、最近完成记录和时间 |
+
+`schema_version`/`fts_version` 的错误不会触发自动迁移；`ensure_fts()` 只根据
+`fts_version` 或完整性校验结果重建 FTS 索引，不修改游戏表结构。
 
 `pending_products` 表保存无法解释、重试后仍缺失的 AppID（尝试次数、首次/最近
-尝试时间、下次重试时间、退避、最近错误、关联 change number）。worker 每轮在
-正常同步和核对之后调用 `scheduler.retry_pending_products()`，只选取已到期的
-记录并按 `next_attempt_at`、`last_attempt`、AppID 排序；失败项按
-`PENDING_PRODUCT_RETRY_BASE_SECONDS` 指数退避，避免队首饿死后续记录。每个 AppID
-独立累计尝试次数，全部缺失 ID 各自达到 `PENDING_PRODUCT_PARK_AFTER` 后才放行
-游标，避免一个 ID 的失败次数把其它 ID 提前带入补偿。VDF 解析失败的条目按缺失
-重试并进入补偿队列，不会标成不可用。PICS 的
-`force_full_update` / `force_full_app_update` 会触发全量应用列表刷新与既有名称
-核对，成功后才推进 `change_number`。原始 PICS 产品响应中的 `unknown_appids`
-会作为明确不可用项记录，不进入补偿队列。
+尝试时间、下次重试时间、最近错误、关联 change number）。worker 每轮在正常同步
+和核对之后调用 `scheduler.retry_pending_products()`，只选取已到期的记录并按
+`next_attempt_at`、`last_attempt`、AppID 排序；失败项按
+`PENDING_PRODUCT_RETRY_BASE_SECONDS` 指数退避。每个 AppID 独立累计尝试次数，
+全部缺失 ID 各自达到 `PENDING_PRODUCT_PARK_AFTER` 后才放行游标。VDF 解析失败按
+缺失重试并进入补偿队列；原始 PICS 响应的 `unknown_appids` 明确记为不可用，不进入
+补偿队列。
 
-首次 `worker.bootstrap()` 会在 `GetAppList` 前执行
-`scheduler.capture_change_baseline()`：若 `change_number` 为空，则先持久化当前
-PICS 变更编号，初始化中断后不会覆盖；全量初始化与核对完成后，就绪前会先执行
-一次 `check_changelist()`，从保存的基线追赶初始化期间发生的变更。整批超时等
-请求异常也会更新补偿记录的退避，游戏数据写入与对应 `pending_products` 清理在
-同一个 `upsert_apps(..., clear_pending_ids=...)` 事务内完成。
+## 调度与初始化
 
-`_fetch_catalog_chunk()` 统一处理全量初始化、普通定期名称核对及增量同步的
-批次：先严格获取未达到阈值的普通 ID，再把 `attempts >=
-PENDING_PRODUCT_PARK_AFTER` 的已放行 ID 放入独立批次尝试。已放行批次仍缺失或
-`SteamRequestError` 超时时，只累计尝试次数、设置退避并返回 deferred，保留原
-数据与补偿记录，其余普通游戏照常写入和推进；`allow_parked=False`（Steam 强制
-全量刷新）保持完整性的严格要求。未达到阈值的缺失 ID 仍严格抛出异常；初始化、
-名称核对、增量同步和补偿重试中所有成功写入路径都传入 `clear_pending_ids`，
-与游戏数据同事务提交。最终仍检查数据库至少有一个可搜索 App，空目录不会置为
-就绪。
+`_fetch_catalog_chunk(..., mode=ReconcileMode.ROUTINE)` 统一处理全量初始化、普通
+名称核对及增量同步的批次：普通/未达阈值 ID 严格获取，已达到阈值的 ID 放入独立
+批次尝试；已放行批次仍缺失或请求超时时只更新退避并返回 deferred，保留旧数据与
+补偿记录。`ReconcileMode.FORCE` 不使用该隔离，任何缺失都会失败。所有核对入口都
+只接受 `ReconcileMode`，不再通过布尔 `force` / `allow_parked` / 任务键前缀推断
+策略。
 
-`_perform_force_refresh()` 调用 `initialize_catalog(..., allow_parked=False)`，
-因此强制刷新在补缺阶段也不会跳过已放行但仍未入库的 ID；第二阶段的任务模式
-持久化为 `reconcile_task_mode=force`。普通 `reconcile_catalog()` 恢复这个未完成
-任务时沿用持久化的 force 模式并继续严格校验。只有两个阶段都完整成功，才写入
-`reconcile_last_task_key` 并允许 `check_changelist()` 推进变更编号。
+首次 `worker.bootstrap()` 会先调用 `db.init_db()` 校验/建立格式，然后清
+`service_ready`、检查 FTS，并在 `GetAppList` 前执行
+`scheduler.capture_change_baseline()` 保存 PICS 基线。初始化完成并处理到期核对
+后，就绪前执行一次 `check_changelist()` 追赶基线之后的变更；初始化、首次核对
+或强制任务中断后都使用当前格式的持久游标续跑。首次初始化后由正常间隔调度核对，
+没有旧版升级专用分支。
 
-完成记录只有在 `reconcile_last_task_mode` 与强制任务类型一致时才可复用；旧版
-没有模式或模式为 `routine` 的 `force:*` 完成记录会被忽略并严格重验。任务编号
-以 `force:` 开头时，即使旧状态中的模式缺失或为 `routine`，恢复时也强制采用
-严格模式。`db.set_states()` 是状态事务入口：核对任务创建/模式升级/完成，以及
-基线与每次同步成功时的 `change_number`、成功时间、结果和错误字段均通过它在
-单个 SQLite 事务内提交。
+Steam 的 `force_full_update` / `force_full_app_update` 会创建
+`reconcile_task_key=force:<target>`、`reconcile_task_mode=force` 的任务，并让
+补缺初始化与名称核对都使用 `ReconcileMode.FORCE`。核对任务创建、完成、强制升级
+以及同步成功状态通过 `db.set_states()` 在单个 SQLite 事务内提交。恢复任务时只
+读取持久化的合法模式；模式缺失、非法或与任务标识不一致会报告错误并从游标 0
+重新核对。完成记录只有在任务键和模式都一致时才复用。所有成功写入路径都通过
+`upsert_apps(..., clear_pending_ids=...)` 与补偿记录清理同事务提交；空目录始终
+禁止就绪。
