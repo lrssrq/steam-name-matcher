@@ -3,7 +3,9 @@
 完整配置、部署和匹配语义见[仓库根 README](../README.md) 与
 [`shared/README.md`](../shared/README.md)。
 
-需要 Node.js 20.9+（Next.js 16 的最低要求）。
+需要 Node.js **22.22.2+（22.x）**、**24.15.0+（24.x）** 或 **26+**（由锁定测试
+依赖的 `engines.node` 决定；Next.js 自身最低为 20.9）。`Dockerfile` 使用
+`node:22-alpine`，构建前请确认实际解析到的 22.x 版本不低于 22.22.2。
 
 ```bash
 npm ci

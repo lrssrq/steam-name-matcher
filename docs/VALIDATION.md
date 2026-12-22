@@ -123,7 +123,8 @@ Next.js production server，验证：
 1. **Docker 引擎相关**：本机没有 Docker CLI/守护进程，未实际执行真实 Compose
    解析/插值、镜像构建、容器启动/重建、首初始化/当前格式卷重启、容器网络和端口
    隔离。已对 Compose/Dockerfile/入口做静态校验，需按运维手册在真实 Docker
-   Engine 上补跑并观察 worker/worker 日志和 `/ready`。
+   Engine 上补跑并观察 worker 日志和 `/ready`；`Dockerfile` 使用
+   `node:22-alpine`，实际解析的 Node 版本需在构建时确认 ≥22.22.2。
 2. **真实 Steam 网络与长时间运行**：产品信息/变更请求、真实未知 AppID、网络超时、
    补偿队列积压、强制刷新与重启恢复只用模拟响应验证；真实 Steam 长时间同步和
    全新空卷完整初始化需在目标环境观察。

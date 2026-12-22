@@ -105,29 +105,57 @@ curl -sS http://127.0.0.1:3000/api/session
 ## 4. 在线备份与恢复
 
 不要对正在写入的 SQLite 文件做普通 `cp`；使用 SQLite backup API（worker 镜像内
-的 `backend/backup_sqlite.py`）：
+的 `backend/backup_sqlite.py`）。第一段放在带 `set -euo pipefail` 的子 shell 中：
+创建备份、复制、非空检查或 SHA-256 任一失败都会立即以非零状态退出，不会继续
+执行后续命令：
 
 ```bash
-mkdir -p /srv/backups
-BACKUP="steam_names-$(date +%F).db"
-docker compose exec -T worker sh -c 'mkdir -p /data/backups'
-docker compose exec -T worker python backup_sqlite.py \
-  --source /data/steam_names.db \
-  --output "/data/backups/$BACKUP"
-docker compose cp "worker:/data/backups/$BACKUP" "/srv/backups/$BACKUP"
-test -s "/srv/backups/$BACKUP"
-sha256sum "/srv/backups/$BACKUP"
-docker compose exec -T worker sha256sum "/data/backups/$BACKUP"
-# 确认宿主机文件存在、两个 sha256 一致且归档成功后才删除容器内临时备份：
-docker compose exec -T worker rm "/data/backups/$BACKUP"
+(
+  set -euo pipefail
+
+  mkdir -p /srv/backups
+  BACKUP="steam_names-$(date +%F-%H%M%S).db"
+  HOST_FILE="/srv/backups/$BACKUP"
+  CONTAINER_FILE="/data/backups/$BACKUP"
+
+  docker compose exec -T worker mkdir -p /data/backups
+
+  docker compose exec -T worker python backup_sqlite.py \
+    --source /data/steam_names.db \
+    --output "$CONTAINER_FILE"
+
+  docker compose cp "worker:$CONTAINER_FILE" "$HOST_FILE"
+
+  test -s "$HOST_FILE"
+
+  HOST_SHA=$(sha256sum "$HOST_FILE" | awk '{print $1}')
+  CONTAINER_SHA=$(
+    docker compose exec -T worker sha256sum "$CONTAINER_FILE" | awk '{print $1}'
+  )
+
+  if [[ -z "$HOST_SHA" || "$HOST_SHA" != "$CONTAINER_SHA" ]]; then
+    echo "备份校验失败，保留容器内备份: $CONTAINER_FILE" >&2
+    exit 1
+  fi
+
+  echo "备份校验成功: $HOST_FILE (sha256=$HOST_SHA)"
+)
 ```
 
 脚本先写 `.partial`，`PRAGMA integrity_check` 通过后才原子改名，并拒绝覆盖已有
 文件。JSON 报告包含 `apps`、`localized_names`、`schema_version`、`fts_version`、
 `change_number`、`init_progress`、`reconcile_last_completed_at`。把报告与备份一起
 存档，并复制到另一台机器或对象存储；不要只留在 Docker 卷内。可用 cron/systemd
-timer 定时执行。若 `docker compose cp`、`test -s` 或任一校验失败，请保留容器内
-临时备份并先排查，不要继续执行删除命令。
+timer 定时执行。第一段返回非零时必须保留容器内临时备份并先排查，不得执行删除。
+
+只有确认宿主机文件已经复制到异地/对象存储并归档成功后，才单独执行下面的清理；
+把 `BACKUP` 替换为第一段输出的精确文件名（变量不会跨 shell 保留）：
+
+```bash
+cd /srv/steam-namer-matcher
+BACKUP="steam_names-YYYYMMDD-HHMMSS.db"   # 替换为已校验备份的精确文件名
+docker compose exec -T worker rm "/data/backups/$BACKUP"
+```
 
 恢复时必须先停写（`docker compose stop worker`），保留失败卷，使用独立的新卷/项目
 导入经过校验的**当前格式**备份；不要覆盖正在运行的数据库或直接复制 WAL 文件。
