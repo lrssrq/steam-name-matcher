@@ -3,10 +3,6 @@
 后端统一计算价格识别、匹配类型与排序。完整架构、环境变量和部署说明见
 [仓库根 README](../README.md) 与[运维手册](../deploy/OPERATIONS.md)。
 
-> 项目名已改为 `steam-name-matcher`。持久化格式标识
-> `steam-namer-matcher-catalog-v1` 为兼容已有数据而保留，不属于品牌名称；
-> 当前格式卷无需重建或迁移。
-
 ## 入口
 
 | 命令 | 用途 |
@@ -31,7 +27,7 @@ worker 已完成目录初始化与核对（服务就绪标志为 1，数据库�
 
 - 文件不存在、零字节文件，或没有其他标识/版本（`application_id=0`,
   `user_version=0`）且没有任何表的 SQLite 空库：在一个事务内创建完整表结构与索引，写入
-  `database_format=steam-namer-matcher-catalog-v1`、`schema_version=1`、
+  `database_format=steam-name-matcher-catalog-v1`、`schema_version=1`、
   `fts_version=1`，并设置 SQLite 文件头 `application_id=0x534e4d31`。
 - 已有无表 SQLite 文件若带有其他 `application_id` 或 `user_version`，同样拒绝，
   不会覆盖其文件头。

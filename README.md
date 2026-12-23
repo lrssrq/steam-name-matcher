@@ -1,6 +1,6 @@
 # steam-name-matcher
 
-> 当前版本：**v1.0.0-rc.11**（当前数据库格式基线；不迁移旧开发版数据库）。
+> 当前版本：**v1.0.0-rc.12**（当前数据库格式基线；不迁移旧开发版数据库）。
 
 Steam 名称匹配工具：粘贴每行一个游戏名，自动或手动选择 Steam 游戏，并生成
 `[url=...]游戏名[/url]` BBCode。
@@ -40,12 +40,10 @@ Steam PICS / GetAppList ───────────────> worker.py
   `/ready` 返回 503 `not_ready`。
 - `web` 使用 `INTERNAL_API_TOKEN` 在 Compose 网络内调用内部 API；不要把 Python
   的 5000 端口发布到公网，也不要让反向代理直接指向 Python。
-- 当前数据库格式：`database_format=steam-namer-matcher-catalog-v1`、
+- 当前数据库格式：`database_format=steam-name-matcher-catalog-v1`、
   `schema_version=1`、`fts_version=1`，SQLite 文件头 `application_id=0x534e4d31`。
   只接受空库/当前格式；旧开发版数据库会报 `DatabaseFormatError` 并保持原文件不变，
   worker 以退出码 2 停止。当前版本不做自动迁移或字段回填。
-  其中 `database_format` 字符串是持久化格式标识：项目改为
-  `steam-name-matcher` 后刻意保留旧值，以兼容已有的当前格式数据卷，不是品牌残留。
 
 ## 匹配语义
 
@@ -245,89 +243,12 @@ docker compose logs -f --tail=100 worker
 `(True, 'ready')`；如果新版本不兼容数据库格式，worker 会明确报错退出而不是修改
 旧库。保留旧镜像、旧卷和备份直到验收完成。
 
-### 8. 从旧项目名 `steam-namer-matcher` 迁移现有部署
-
-GitHub 仓库改名后旧地址会重定向到 `steam-name-matcher`，但服务器上的目录名、
-Git remote 和 Compose 默认卷名不会自动改变。新项目的默认卷是
-`steam-name-matcher_catalog-data`；旧项目的 `steam-namer-matcher_catalog-data`
-不会被自动挂载。**要保留已有目录数据，请按下面步骤迁移，不要直接启动新 Compose
-让它创建空卷。** 数据库格式标识没有改变，不需要重新初始化数据。
-
-以下示例以 `/srv` 为根目录；如果现有目录是 `/usr/src/steam-namer-matcher`，把
-`OLD_DIR`/路径换成 `/usr/src` 即可，卷名保持 Docker 中实际显示的名称。
-
-```bash
-OLD_DIR=/srv/steam-namer-matcher
-NEW_DIR=/srv/steam-name-matcher
-cd "$OLD_DIR"
-docker compose down                 # 停旧容器和网络，保留旧命名卷
-```
-
-先归档旧卷（旧镜像仍应存在；若不存在，可先在旧目录执行一次旧版本 build）：
-
-```bash
-mkdir -p /srv/backups
-STAMP="$(date +%F-%H%M%S)"
-ARCHIVE="/srv/backups/steam-namer-matcher-volume-${STAMP}.tgz"
-docker run --rm --user 0:0 \
-  -v steam-namer-matcher_catalog-data:/from:ro \
-  -v /srv/backups:/backup \
-  steam-namer-matcher-backend:local \
-  tar czf "/backup/$(basename "$ARCHIVE")" -C /from .
-test -s "$ARCHIVE"
-```
-
-移动目录、把 remote 指向新仓库并拉取新名称的代码：
-
-```bash
-cd /srv
-mv steam-namer-matcher steam-name-matcher
-cd "$NEW_DIR"
-git remote set-url origin https://github.com/lrssrq/steam-name-matcher.git
-git pull --ff-only
-docker compose build --pull
-```
-
-把旧卷内容复制到新项目卷。先确认目标卷不存在或为空，再执行；不要覆盖已有业务卷：
-
-```bash
-docker volume ls | grep catalog-data
-docker volume create steam-name-matcher_catalog-data
-docker run --rm --user 0:0 \
-  -v steam-namer-matcher_catalog-data:/from:ro \
-  -v steam-name-matcher_catalog-data:/to \
-  steam-name-matcher-backend:local \
-  sh -c 'cp -a /from/. /to/ && chown -R 10001:10001 /to'
-```
-
-用新项目名启动 worker，确认新卷中的现有数据被正常打开，再启动 api/web：
-
-```bash
-cd "$NEW_DIR"
-docker compose up -d worker
-docker compose logs -f --tail=100 worker
-# 另开终端：
-docker compose exec -T worker python -c "import db; print(db.readiness())"
-docker compose up -d api web
-docker compose ps
-```
-
-确认新部署健康、页面与备份都正常后，旧卷才可清理：
-
-```bash
-docker volume rm steam-namer-matcher_catalog-data
-```
-
-如果旧卷已不需要数据，可在停止旧栈、完成归档后直接使用新空卷重新初始化。旧的
-Nginx 配置如果仍引用旧文件名/upstream 名可继续工作，但后续更新时应改用新的
-`deploy/nginx/steam-name-matcher.conf` 并重新执行 `nginx -t`、reload。
-
-### 9. 配置项与常见边界
+### 8. 配置项与常见边界
 
 - 配置项及默认值见 [`.env.example`](.env.example)；`RATE_LIMIT_QUERIES` 是实际唯一
   查询数，应不小于 `SEARCH_BATCH_SIZE`。**不要提交 `.env` 或任何密钥。**
 - 旧开发版数据库与当前格式不兼容；确认无需保留后再创建新卷，不要尝试手工修改
-  `application_id`/`database_format`。已有当前格式卷在项目改名后可以直接使用。
+  `application_id`/`database_format`。
 - 仅使用 WebSocket Steam CM（`steam-rv`）；匿名 TCP 不是回退方案。`https://`
   代理 URL 不支持，请使用 `http://` CONNECT 或 `socks5(h)://`。
 

@@ -35,6 +35,10 @@ def test_compose_has_exactly_web_api_worker_and_only_web_publishes_a_loopback_po
     assert "catalog-data" in compose["volumes"]
 
 
+def test_database_format_uses_the_renamed_project():
+    assert db.DATABASE_FORMAT == "steam-name-matcher-catalog-v1"
+
+
 def test_compose_separates_entries_and_waits_for_readiness():
     services = _compose()["services"]
     assert services["worker"]["command"] == ["python", "-u", "worker.py"]

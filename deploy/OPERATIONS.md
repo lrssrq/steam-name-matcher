@@ -34,8 +34,7 @@
 当前格式由以下独立标识定义：
 
 - SQLite 文件头 `PRAGMA application_id = 0x534e4d31`（`SNM1`）。
-- `state.database_format = steam-namer-matcher-catalog-v1`（持久化格式标识；
-  项目改名后刻意保留旧值，以兼容已有当前格式数据卷）。
+- `state.database_format = steam-name-matcher-catalog-v1`。
 - `state.schema_version = 1`、`state.fts_version = 1`。
 
 `worker` 启动时：
@@ -217,7 +216,7 @@ PY
 ```
 
 预期：`ready == [True, "ready"]`、`database_format ==
-"steam-namer-matcher-catalog-v1"`、`schema_version == "1"`、`fts_version == "1"`；
+"steam-name-matcher-catalog-v1"`、`schema_version == "1"`、`fts_version == "1"`；
 应用数/本地化名称数随同步合理增长；`init_status == "complete"`；
 `reconcile_last_completed_at` 已写入；`last_sync_error` 为空。`pending_products`
 通常为 0；偶发异常响应的长期缺失补偿项会保留在此并在后续循环按退避重试。

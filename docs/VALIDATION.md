@@ -1,13 +1,13 @@
 # 验证记录
 
-验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.11` 项目改名与完整部署文档。
+验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.12` 项目改名与完整部署文档。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 184 passed |
+| 后端 `pytest` | 185 passed |
 | 后端与测试 `pyflakes` | 通过（无未使用导入/未定义名称） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -17,7 +17,7 @@
 | 共享 OpenAPI/JSON Schema/样例 | 机器校验通过；真实 Flask 响应通过共享 Schema |
 | Compose/Nginx/Dockerfile/入口静态检查 | 通过（仅结构与源码约束，不等同于 Docker 引擎验收） |
 | SQLite 在线备份脚本 | 通过：完整性、计数、并发发布不覆盖、失败后无本任务临时文件残留 |
-| 项目改名校验 | Compose 项目、镜像、前端包、Nginx 示例与部署文档统一为 `steam-name-matcher`；旧 `database_format` 标识为兼容现有卷保持不变 |
+| 项目改名校验 | Compose 项目、镜像、前端包、Nginx 示例、数据库格式标识与部署文档统一为 `steam-name-matcher` |
 | WebSocket 传输自动化 | 32 项通过：分片合并/上限、Ping/Pong、远端关闭前完整消息保留与重连队列清空、关闭全流程超时与调用方超时透传、节点发现/强制刷新与整轮截止时间、节点排序/缓存/冷却/主机与 443 端口分散、节点切换、登录状态校验与超时透传、SOCKS 实际签名与 DNS 策略、HTTP 代理默认端口 80、HTTPS 代理拒绝、Session 环境隔离与自定义 CA、调度器重建 |
 | 真实 Steam WebSocket 只读冒烟 | 通过：自动 CM 发现与匿名登录、当前/增量变更、10/100/1000 AppID 批次、多语言名称、断线重连 |
 
@@ -41,7 +41,7 @@ Set-Location ..
 ### 当前数据库基线
 
 - 空数据库首次初始化会创建完整表结构，并写入
-  `database_format=steam-namer-matcher-catalog-v1`、`schema_version=1`、
+  `database_format=steam-name-matcher-catalog-v1`、`schema_version=1`、
   `fts_version=1` 与 SQLite `application_id=0x534e4d31`。
 - 重复 `init_db()` 幂等；不会新增字段、回填旧字段或迁移旧数据库。
 - 任何缺少独立标识、`application_id` 不符、schema 不是当前版本或表不完整的已有
