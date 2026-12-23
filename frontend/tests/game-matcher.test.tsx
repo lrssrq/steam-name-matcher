@@ -327,4 +327,36 @@ describe("GameMatcher batch, manual selection and BBCode flow", () => {
     ]);
     expect(summary("已手选 1 条")).toBeInTheDocument();
   });
+
+  it("keeps many intermediate results in a bounded scroll window and explains match states", async () => {
+    const manyQueries = Array.from(
+      { length: 30 },
+      (_, index) => `Unknown ${index + 1}`,
+    );
+    render(<GameMatcher />);
+    await waitFor(() => expect(mockedFetchSession).toHaveBeenCalled());
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Steam Name Matcher" }),
+    ).toBeInTheDocument();
+
+    await setInput(manyQueries.join("\n"));
+    await clickSearchWhenEnabled();
+    await waitFor(() => expect(cards()).toHaveLength(30));
+
+    const resultsWindow = screen.getByRole("region", {
+      name: "匹配结果列表",
+    });
+    expect(resultsWindow).toHaveClass("overflow-y-auto", "max-h-[60vh]");
+    expect(resultsWindow).toHaveAttribute("tabindex", "0");
+    expect(resultsWindow).toContainElement(cards()[0]);
+    expect(resultsWindow).toContainElement(cards()[29]);
+    expect(screen.getByText(/列表在窗口内滚动/)).toBeInTheDocument();
+
+    const help = screen.getByText(
+      (_, element) => element?.getAttribute("id") === "result-state-help",
+    );
+    expect(help.textContent).toContain("同名不同 AppID 会列出多个精确候选");
+    expect(help.textContent).toContain("会尝试模糊候选");
+    expect(help.textContent).toContain("没有任何通过阈值的候选");
+  });
 });

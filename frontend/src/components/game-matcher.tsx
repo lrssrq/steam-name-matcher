@@ -572,7 +572,7 @@ export default function GameMatcher() {
     <div className="max-w-2xl mx-auto w-full space-y-6 px-4 pb-12">
       <header className="text-center pt-8 pb-2">
         <h1 className="text-2xl font-bold text-steam-text tracking-tight">
-          Steam Namer Matcher
+          Steam Name Matcher
         </h1>
         <p className="mt-1 text-sm text-steam-text-muted">
           每行粘贴一个游戏名；支持去价格、批量搜索、逐行手选，并生成 Steam
@@ -685,30 +685,59 @@ export default function GameMatcher() {
       )}
 
       {hasResults && (
-        <div className="space-y-1">
-          <h2 className="text-sm font-medium text-steam-text-muted uppercase tracking-wider mb-2">
-            结果
-          </h2>
-          {lines.map((line) => {
-            const state = lineStates.get(line.id);
-            return (
-              <GameResultCard
-                key={line.id}
-                line={line}
-                state={state}
-                display={getLineDisplay(
-                  line.id,
-                  state,
-                  manualSelections,
-                )}
-                onSelect={(appId) => handleSelect(line.id, appId)}
-                onConfirm={() => handleConfirm(line.id)}
-                onReset={() => handleResetSelection(line.id)}
-                onRetry={() => handleRetry(line.id)}
-              />
-            );
-          })}
-        </div>
+        <section aria-labelledby="results-heading" className="space-y-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2
+              id="results-heading"
+              className="text-sm font-medium text-steam-text-muted uppercase tracking-wider"
+            >
+              结果
+            </h2>
+            <span className="text-[11px] text-steam-text-muted/80">
+              共 {lines.length} 行 · 列表在窗口内滚动
+            </span>
+          </div>
+          <div
+            role="region"
+            aria-label="匹配结果列表"
+            aria-describedby="result-state-help"
+            tabIndex={0}
+            data-testid="results-window"
+            className="max-h-[60vh] space-y-1 overflow-y-auto overscroll-contain rounded-lg border border-white/5 bg-steam-bg/35 p-1 pr-2 focus:outline-none focus:ring-2 focus:ring-steam-accent/40 lg:max-h-[36rem]"
+          >
+            {lines.map((line) => {
+              const state = lineStates.get(line.id);
+              return (
+                <GameResultCard
+                  key={line.id}
+                  line={line}
+                  state={state}
+                  display={getLineDisplay(
+                    line.id,
+                    state,
+                    manualSelections,
+                  )}
+                  onSelect={(appId) => handleSelect(line.id, appId)}
+                  onConfirm={() => handleConfirm(line.id)}
+                  onReset={() => handleResetSelection(line.id)}
+                  onRetry={() => handleRetry(line.id)}
+                />
+              );
+            })}
+          </div>
+          <p
+            id="result-state-help"
+            className="text-[11px] leading-5 text-steam-text-muted"
+          >
+            <span className="text-steam-success">精确</span>
+            ：原名或本地化名唯一命中。
+            <span className="text-steam-warning">待复查</span>
+            ：同名不同 AppID 会列出多个精确候选；没有精确命中时，短词或拼写变体
+            （例如输入 <code>Port</code>）会尝试模糊候选，可展开选择或确认当前。
+            <span className="text-steam-error">未匹配</span>
+            ：没有任何通过阈值的候选，通常是名称完全无关或输入过短。
+          </p>
+        </section>
       )}
 
       {hasResults && <BbcodeOutput value={bbcode} summary={summary} />}

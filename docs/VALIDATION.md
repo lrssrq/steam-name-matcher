@@ -1,6 +1,6 @@
 # 验证记录
 
-验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.12` 项目改名与完整部署文档。
+验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.13` 结果窗口与状态说明。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
@@ -9,7 +9,7 @@
 |---|---|
 | 后端 `pytest` | 185 passed |
 | 后端与测试 `pyflakes` | 通过（无未使用导入/未定义名称） |
-| 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
+| 前端 `npm test`（Vitest + Testing Library） | 46 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
 | 前端 `npm run build` | 通过，Next.js 16.2.6 production/standalone 构建 |
@@ -121,7 +121,8 @@ Set-Location ..
   429 + `Retry-After`；配置缺失/数据库错误映射；单行代理只返回统一字段；
   Turnstile hostname 命中后才签发安全 cookie。
 - `tests/game-matcher.test.tsx`：真实 React 组件输入/自动首选/BBCode 初始值、
-  重复名分别手选、插入行保留完成结果、429 下保留已选/已完成并只重试失败行。
+  重复名分别手选、插入行保留完成结果、429 下保留已选/已完成并只重试失败行；
+  30 条结果限制在可键盘聚焦的固定高度滚动窗口内，并显示状态触发说明。
 
 ### 本地真实进程 HTTP 冒烟
 

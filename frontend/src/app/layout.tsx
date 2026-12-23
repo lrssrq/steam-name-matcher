@@ -3,7 +3,7 @@ import Script from "next/script";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Steam Namer Matcher",
+  title: "Steam Name Matcher",
   description: "Match game names to Steam app IDs and generate bbcode links",
 };
 
