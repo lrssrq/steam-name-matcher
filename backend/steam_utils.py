@@ -84,6 +84,11 @@ def _parse_app_list_page(payload, current_cursor, seen_cursors, seen_pages):
             raise SteamRequestError(
                 f"Steam app-list pagination repeated cursor {next_cursor}"
             )
+        if next_cursor != page_ids[-1]:
+            raise SteamRequestError(
+                "Steam app-list cursor does not match the last AppID: "
+                f"{next_cursor} != {page_ids[-1]}"
+            )
     seen_pages.add(page_signature)
 
     return page_ids, have_more, next_cursor

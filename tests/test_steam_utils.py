@@ -316,6 +316,36 @@ def test_app_list_rejects_non_advancing_or_repeated_cursor(monkeypatch):
     assert calls["count"] == 2
 
 
+def test_app_list_rejects_cursor_that_does_not_match_last_appid(monkeypatch):
+    pages = [
+        _app_page(
+            {
+                "apps": [{"appid": 10}, {"appid": 20}],
+                "have_more_results": True,
+                "last_appid": 30,
+            }
+        ),
+        _app_page({"apps": [{"appid": 40}], "have_more_results": False}),
+    ]
+    calls = {"count": 0}
+
+    def fake_get(url, *, params, timeout):
+        calls["count"] += 1
+        return FakeListResponse(pages.pop(0))
+
+    monkeypatch.setattr(steam_utils, "http_get", fake_get)
+
+    with pytest.raises(
+        steam_utils.SteamRequestError,
+        match="cursor does not match the last AppID: 30 != 20",
+    ):
+        steam_utils.get_app_list()
+    assert calls["count"] == 1
+    assert pages == [
+        _app_page({"apps": [{"appid": 40}], "have_more_results": False})
+    ]
+
+
 def test_app_list_rejects_empty_response_page_instead_of_returning_partial_list(
     monkeypatch,
 ):
@@ -324,7 +354,7 @@ def test_app_list_rejects_empty_response_page_instead_of_returning_partial_list(
             {
                 "apps": [{"appid": 10}],
                 "have_more_results": True,
-                "last_appid": 20,
+                "last_appid": 10,
             }
         ),
         _app_page({}),
