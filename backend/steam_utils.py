@@ -30,9 +30,13 @@ def _parse_app_list_page(payload, current_cursor, seen_cursors, seen_pages):
     if "apps" not in data or not isinstance(data["apps"], list):
         raise SteamRequestError("Steam app-list response is missing the apps list")
     have_more = data.get("have_more_results")
-    if not isinstance(have_more, bool):
+    if have_more is None:
+        # The WebAPI omits this protobuf default value on the final page;
+        # missing/null therefore means there are no more results.
+        have_more = False
+    elif not isinstance(have_more, bool):
         raise SteamRequestError(
-            "Steam app-list response is missing a boolean have_more_results"
+            "Steam app-list response has a non-boolean have_more_results"
         )
 
     page_ids = []

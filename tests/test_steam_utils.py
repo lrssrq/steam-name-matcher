@@ -115,6 +115,55 @@ def test_app_list_paginates_with_strict_forward_cursor(monkeypatch):
     assert cursors == [0, 20]
 
 
+def test_app_list_accepts_omitted_final_have_more_results(monkeypatch):
+    pages = [
+        _app_page(
+            {
+                "apps": [{"appid": 10}, {"appid": 20}],
+                "have_more_results": True,
+                "last_appid": 20,
+            }
+        ),
+        _app_page({"apps": [{"appid": 30}]}),
+    ]
+    cursors = []
+
+    def fake_get(url, *, params, timeout):
+        cursors.append(params["last_appid"])
+        return FakeListResponse(pages.pop(0))
+
+    monkeypatch.setattr(steam_utils, "http_get", fake_get)
+
+    assert steam_utils.get_app_list() == [10, 20, 30]
+    assert cursors == [0, 20]
+    assert pages == []
+
+
+def test_app_list_accepts_null_final_have_more_results(monkeypatch):
+    monkeypatch.setattr(
+        steam_utils,
+        "http_get",
+        lambda url, *, params, timeout: FakeListResponse(
+            _app_page({"apps": [{"appid": 30}], "have_more_results": None})
+        ),
+    )
+
+    assert steam_utils.get_app_list() == [30]
+
+
+def test_app_list_rejects_non_boolean_have_more_results(monkeypatch):
+    monkeypatch.setattr(
+        steam_utils,
+        "http_get",
+        lambda url, *, params, timeout: FakeListResponse(
+            _app_page({"apps": [{"appid": 30}], "have_more_results": "false"})
+        ),
+    )
+
+    with pytest.raises(steam_utils.SteamRequestError, match="non-boolean"):
+        steam_utils.get_app_list()
+
+
 def test_app_list_rejects_non_advancing_or_repeated_cursor(monkeypatch):
     pages = [
         _app_page(

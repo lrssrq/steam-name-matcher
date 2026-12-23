@@ -1,13 +1,13 @@
 # 验证记录
 
-验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.7` WebSocket 传输边界修复。
+验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.8` WebSocket 传输边界修复。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 173 passed |
+| 后端 `pytest` | 176 passed |
 | 后端与测试 `pyflakes` | 通过（无未使用导入/未定义名称） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -94,7 +94,8 @@ Set-Location ..
   以退出码 2 停止且不创建/修改任何表或数据。
 - `tests/test_steam_utils.py`：PICS 产品信息分批、超时参数、明确不可用与完全遗漏
   的区分；应用列表分页校验响应结构、严格递增游标和重复页；原始 PICS 保留
-  `unknown_appids`；强制更新标志传递。
+  `unknown_appids`；强制更新标志传递；WebAPI 末页省略或返回 `null`
+  `have_more_results` 视为 `false`，非布尔值仍被拒绝。
 - `tests/test_api.py`：Bearer token、未配置/未就绪/数据库错误与空结果分离、批次
   去重和限流、内部 app 详情；单行响应只使用统一 `SearchOutcome` 字段，不回传旧
   `results/count` 别名。
