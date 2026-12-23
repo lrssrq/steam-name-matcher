@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import gevent
 import pytest
 from steam.enums import EResult
-from wsproto import events as wsevents
-from wsproto.connection import ConnectionState
+from wsproto import WSConnection, events as wsevents
+from wsproto.connection import ConnectionState, ConnectionType
 
 import config
 import scheduler
@@ -68,6 +68,56 @@ def test_fragmented_binary_frames_are_reassembled_before_delivery():
     assert connection._handle_events() is True
     assert connection.recv_queue.get_nowait() == b"first-second-last"
     assert connection.recv_queue.get_nowait() == b"next"
+    assert connection._fragment_buffer == bytearray()
+
+
+def _wsproto_client_server_pair():
+    client = WSConnection(ConnectionType.CLIENT)
+    server = WSConnection(ConnectionType.SERVER)
+    request = client.send(wsevents.Request(host="localhost", target="/cmsocket/"))
+    server.receive_data(request)
+    assert any(isinstance(event, wsevents.Request) for event in server.events())
+    accept = server.send(wsevents.AcceptConnection())
+    client.receive_data(accept)
+    assert any(
+        isinstance(event, wsevents.AcceptConnection) for event in client.events()
+    )
+    return client, server
+
+
+def test_force_close_preserves_completed_message_before_peer_close():
+    client_ws, server_ws = _wsproto_client_server_pair()
+    connection = steam_client.SteamWebSocketConnection()
+    connection._closed = False
+    connection.ws = client_ws
+    connection.socket = None
+    wire = server_ws.send(wsevents.Message(data=b"last-response"))
+    wire += server_ws.send(wsevents.CloseConnection(code=1000, reason=""))
+    connection.ws.receive_data(wire)
+
+    assert connection._handle_events() is False
+    connection._fragment_buffer.extend(b"incomplete-fragment")
+    connection._force_close()
+
+    assert list(connection.recv_queue) == [b"last-response"]
+    assert connection._fragment_buffer == bytearray()
+
+
+def test_connect_clears_old_receive_queue_and_fragments(monkeypatch):
+    connection = steam_client.SteamWebSocketConnection()
+    connection._closed = False
+    connection.recv_queue.put(b"old-response")
+    connection._fragment_buffer.extend(b"old-fragment")
+    connection._force_close()
+    assert list(connection.recv_queue) == [b"old-response"]
+
+    def fail_transport(host, port):
+        raise OSError("expected transport failure")
+
+    monkeypatch.setattr(connection, "_open_transport", fail_transport)
+
+    assert connection.connect(("example.invalid", 443)) is False
+    assert list(connection.recv_queue) == []
     assert connection._fragment_buffer == bytearray()
 
 

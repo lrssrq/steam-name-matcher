@@ -1,13 +1,13 @@
 # 验证记录
 
-验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.6` WebSocket 传输边界修复。
+验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.7` WebSocket 传输边界修复。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 171 passed |
+| 后端 `pytest` | 173 passed |
 | 后端与测试 `pyflakes` | 通过（无未使用导入/未定义名称） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -17,7 +17,7 @@
 | 共享 OpenAPI/JSON Schema/样例 | 机器校验通过；真实 Flask 响应通过共享 Schema |
 | Compose/Nginx/Dockerfile/入口静态检查 | 通过（仅结构与源码约束，不等同于 Docker 引擎验收） |
 | SQLite 在线备份脚本 | 通过：完整性、计数、并发发布不覆盖、失败后无本任务临时文件残留 |
-| WebSocket 传输自动化 | 30 项通过：分片合并/上限、Ping/Pong、关闭全流程超时与调用方超时透传、节点发现/强制刷新与整轮截止时间、节点排序/缓存/冷却/主机与 443 端口分散、节点切换、登录状态校验与超时透传、SOCKS 实际签名与 DNS 策略、HTTP 代理默认端口 80、HTTPS 代理拒绝、Session 环境隔离与自定义 CA、调度器重建 |
+| WebSocket 传输自动化 | 32 项通过：分片合并/上限、Ping/Pong、远端关闭前完整消息保留与重连队列清空、关闭全流程超时与调用方超时透传、节点发现/强制刷新与整轮截止时间、节点排序/缓存/冷却/主机与 443 端口分散、节点切换、登录状态校验与超时透传、SOCKS 实际签名与 DNS 策略、HTTP 代理默认端口 80、HTTPS 代理拒绝、Session 环境隔离与自定义 CA、调度器重建 |
 | 真实 Steam WebSocket 只读冒烟 | 通过：自动 CM 发现与匿名登录、当前/增量变更、10/100/1000 AppID 批次、多语言名称、断线重连 |
 
 执行的命令（PowerShell，仓库根目录）：
@@ -84,7 +84,8 @@ Set-Location ..
   Session 不继承 `ALL_PROXY`，启用代理时遵循配置并保留自定义 CA；scheduler 在已
   连接但未登录时重建客户端；节点发现与强制刷新受整轮截止时间限制；disconnect、
   connect、登录和 discovery 不吞掉调用方的 `gevent.Timeout`；省略端口的 HTTP
-  代理与 requests 一致使用 80。
+  代理与 requests 一致使用 80；真实 wsproto 消息后紧跟关闭帧时完整消息仍可读取，
+  重建连接时才清空旧队列与未完成分片。
 - `tests/test_rc4_edges.py`：PySocks 1.7.1 真实 `create_connection` 签名兼容性
   （`socks5`/`socks5h`）；`ALL_PROXY` 环境隔离；关闭过程中发送锁被占用或关闭帧
   发送阻塞时仍在配置超时内强制断开。

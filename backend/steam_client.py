@@ -534,7 +534,6 @@ class SteamWebSocketConnection(WebSocketConnection):
         self._fragment_buffer.clear()
         self._readbuf = b""
         self.send_queue.queue.clear()
-        self.recv_queue.queue.clear()
         self.recv_queue.put(StopIteration)
 
     def disconnect(self) -> None:
