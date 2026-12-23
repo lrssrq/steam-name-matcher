@@ -82,9 +82,28 @@ def _reset_client() -> None:
             logger.debug("Failed to disconnect Steam client", exc_info=True)
 
 
-def _load_app_list(loader: Callable[[], Iterable[int]] | None = None) -> list[int]:
+def _load_app_list(
+    loader: Callable[[], Iterable[int]] | None = None,
+) -> list[tuple[int, str]]:
     source = loader or get_app_list
-    return list(dict.fromkeys(int(app_id) for app_id in source()))
+    raw = source()
+    raw_entries = getattr(raw, "entries", None)
+    if raw_entries is None:
+        raw_entries = raw
+    entries: list[tuple[int, str]] = []
+    seen: set[int] = set()
+    for item in raw_entries:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            raw_id, raw_name = item[0], item[1]
+            name = raw_name.strip() if isinstance(raw_name, str) else ""
+        else:
+            raw_id, name = item, ""
+        app_id = int(raw_id)
+        if app_id in seen:
+            continue
+        seen.add(app_id)
+        entries.append((app_id, name))
+    return entries
 
 
 def _invoke_product_loader(
@@ -398,12 +417,16 @@ def initialize_catalog(
     """
     mode = ReconcileMode(mode)
     db.init_db()
-    all_apps = _load_with_retry(
+    all_entries = _load_with_retry(
         lambda _client: _load_app_list(app_list_loader),
         client=client,
         retries=retries,
         description="Steam app-list request",
     )
+    all_apps = [app_id for app_id, _name in all_entries]
+    app_names = {
+        app_id: name for app_id, name in all_entries if name
+    }
     total = len(all_apps)
     if total == 0:
         raise SteamRequestError("Steam app-list request returned zero apps")
@@ -418,9 +441,11 @@ def initialize_catalog(
     db.set_state("last_init_error", "")
     existing = db.get_all_app_ids()
     inserted = 0
+    fallback_apps = 0
 
     def fetch_missing(missing_ids: list[int]) -> int:
         """Fetch missing IDs; parked failures become deferred, regular ones strict."""
+        nonlocal fallback_apps
         if not missing_ids:
             return 0
         try:
@@ -434,6 +459,17 @@ def initialize_catalog(
         except IncompleteProductResponse as exc:
             db.record_pending_products(exc.missing_ids, error=str(exc))
             raise
+        # PICS can omit a usable name for many valid AppIDs even though the
+        # same AppID was already named by IStoreService GetAppList.  Use that
+        # name as a fallback so initialization accounts for every named app;
+        # PICS remains authoritative when it returned a name/localized names.
+        for raw_app_id, data in list(results.items()):
+            if not _is_unavailable(data):
+                continue
+            fallback_name = app_names.get(int(raw_app_id), "")
+            if fallback_name:
+                results[raw_app_id] = {"name": fallback_name, "names": {}}
+                fallback_apps += 1
         written_here = _write_products(results, clear_pending_ids=results.keys())
         existing.update(int(app_id) for app_id in results)
         # Deferred parked IDs stay pending for the background retry loop but
@@ -463,6 +499,12 @@ def initialize_catalog(
                 len(missing_all),
             )
 
+        if fallback_apps:
+            logger.info(
+                "Catalog initialization filled %d app names from GetAppList "
+                "because PICS had no usable name",
+                fallback_apps,
+            )
         if db.count_apps() == 0:
             # All chunks can return "explicitly unavailable" entries, but a
             # brand-new deployment still has no searchable catalog.  Keep

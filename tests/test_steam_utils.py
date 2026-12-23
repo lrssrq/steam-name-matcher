@@ -141,6 +141,49 @@ def test_app_list_accepts_omitted_final_have_more_results(monkeypatch):
     assert pages == []
 
 
+def test_app_list_entries_preserve_names_from_getapplist(monkeypatch):
+    pages = [
+        _app_page(
+            {
+                "apps": [
+                    {"appid": 10, "name": "  Game Ten  "},
+                    {"appid": 20, "name": "Game Twenty"},
+                ],
+                "have_more_results": False,
+            }
+        )
+    ]
+
+    monkeypatch.setattr(
+        steam_utils,
+        "http_get",
+        lambda url, *, params, timeout: FakeListResponse(pages.pop(0)),
+    )
+
+    result = steam_utils.get_app_list()
+
+    assert result == [10, 20]
+    assert result.entries == [(10, "Game Ten"), (20, "Game Twenty")]
+
+
+def test_app_list_rejects_non_string_name(monkeypatch):
+    monkeypatch.setattr(
+        steam_utils,
+        "http_get",
+        lambda url, *, params, timeout: FakeListResponse(
+            _app_page(
+                {
+                    "apps": [{"appid": 10, "name": 123}],
+                    "have_more_results": False,
+                }
+            )
+        ),
+    )
+
+    with pytest.raises(steam_utils.SteamRequestError, match="non-string name"):
+        steam_utils.get_app_list()
+
+
 def test_app_list_accepts_null_final_have_more_results(monkeypatch):
     monkeypatch.setattr(
         steam_utils,

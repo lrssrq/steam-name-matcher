@@ -13,6 +13,19 @@ class SteamRequestError(RuntimeError):
     """A Steam list, PICS or product request did not return usable data."""
 
 
+class AppList(list):
+    """App ID list plus the names returned by IStoreService GetAppList.
+
+    The list behaves like the previous list-of-IDs return value for callers and
+    tests, while ``entries`` keeps the name field from the same response so the
+    scheduler can seed entries that PICS cannot resolve.
+    """
+
+    def __init__(self, entries):
+        self.entries = list(entries)
+        super().__init__(app_id for app_id, _name in self.entries)
+
+
 def _create_client():
     try:
         return connect_steam_client()
@@ -21,7 +34,7 @@ def _create_client():
 
 
 def _parse_app_list_page(payload, current_cursor, seen_cursors, seen_pages):
-    """Validate one IStoreService GetAppList page and return its IDs/cursor."""
+    """Validate one IStoreService GetAppList page and return its entries/cursor."""
     if not isinstance(payload, dict):
         raise SteamRequestError("Steam app-list response was not a JSON object")
     data = payload.get("response")
@@ -40,6 +53,7 @@ def _parse_app_list_page(payload, current_cursor, seen_cursors, seen_pages):
         )
 
     page_ids = []
+    page_entries = []
     for index, app in enumerate(data["apps"]):
         if not isinstance(app, dict):
             raise SteamRequestError(
@@ -50,7 +64,15 @@ def _parse_app_list_page(payload, current_cursor, seen_cursors, seen_pages):
             raise SteamRequestError(
                 f"Steam app-list response has an invalid appid at index {index}"
             )
+        name = app.get("name", "")
+        if name is None:
+            name = ""
+        elif not isinstance(name, str):
+            raise SteamRequestError(
+                f"Steam app-list response has a non-string name at index {index}"
+            )
         page_ids.append(app_id)
+        page_entries.append((app_id, name.strip()))
 
     page_signature = tuple(page_ids)
     if page_signature in seen_pages:
@@ -91,17 +113,19 @@ def _parse_app_list_page(payload, current_cursor, seen_cursors, seen_pages):
             )
     seen_pages.add(page_signature)
 
-    return page_ids, have_more, next_cursor
+    return AppList(page_entries), have_more, next_cursor
 
 
 def get_app_list():
-    """通过 IStoreService API 分页获取全量 App ID 列表。
+    """通过 IStoreService API 分页获取全量 App ID 与名称。
 
     Pagination is validated strictly so a malformed/empty page cannot be
     mistaken for the complete list and a repeated page/cursor cannot spin
     forever.  Errors become SteamRequestError and are retried by the scheduler.
+    Returns an AppList (list-compatible IDs) with ``entries`` preserving the
+    API's ``name`` field for every app.
     """
-    all_apps = []
+    all_entries = []
     last_appid = 0
     seen_cursors = {0}
     seen_pages = set()
@@ -134,17 +158,17 @@ def get_app_list():
         except ValueError as exc:
             raise SteamRequestError("Steam app-list response was not valid JSON") from exc
 
-        page_ids, have_more, next_cursor = _parse_app_list_page(
+        page_entries, have_more, next_cursor = _parse_app_list_page(
             payload, last_appid, seen_cursors, seen_pages
         )
-        all_apps.extend(page_ids)
+        all_entries.extend(page_entries.entries)
 
         if not have_more:
             break
         last_appid = next_cursor
         seen_cursors.add(next_cursor)
 
-    return all_apps
+    return AppList(all_entries)
 
 
 def _pics_get_changes_since(change_number, want_apps, want_packages, client=None):

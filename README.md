@@ -1,6 +1,6 @@
 # steam-name-matcher
 
-> 当前版本：**v1.0.0-rc.13**（当前数据库格式基线；不迁移旧开发版数据库）。
+> 当前版本：**v1.0.0-rc.14**（当前数据库格式基线；不迁移旧开发版数据库）。
 
 Steam 名称匹配工具：粘贴每行一个游戏名，自动或手动选择 Steam 游戏，并生成
 `[url=...]游戏名[/url]` BBCode。
@@ -26,6 +26,9 @@ Steam PICS / GetAppList ───────────────> worker.py
 
 - `worker` 是**唯一写入者**：负责数据库格式校验、初始化、补缺、名称核对和 PICS
   增量同步。只有全部批次写入成功才推进 `change_number`。
+- 首次初始化会保留 `IStoreService/GetAppList` 返回的 `name`；当 PICS 对某个
+  AppID 明确返回无可读名称时，用该名称作为回退写入 `apps`，避免目录被大幅截断。
+  PICS 有名称时仍以 PICS 及其本地化名为准。
 - Steam CM 仅通过 `steam-rv` 的 WebSocket 连接工作；CM 节点按负载选择、失败冷却
   并在单轮最多尝试 3 个，首轮优先分散主机并尽量包含一个 443 节点。
   `USE_PROXY=true` 时，Steam Web API 与 WebSocket 共用 `HTTP_PROXY`，支持 `http://`

@@ -1,13 +1,13 @@
 # 验证记录
 
-验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.13` 结果窗口与状态说明。
+验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.14` 完整目录名称回退。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 185 passed |
+| 后端 `pytest` | 189 passed |
 | 后端与测试 `pyflakes` | 通过（无未使用导入/未定义名称） |
 | 前端 `npm test`（Vitest + Testing Library） | 46 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -63,7 +63,8 @@ Set-Location ..
   编号、明确不可用与未解释缺失区分、按 AppID 独立停靠阈值、补偿队列、
   `ReconcileMode` 常规/强制核对、强制刷新两阶段严格完整性、损坏 VDF 重试/入队、
   补偿队列公平退避、基线记录与初始化期间增量追赶；非法游标（非整数/负数/越界）
-  记录错误并从游标 0 重新核对。
+  记录错误并从游标 0 重新核对；验证 PICS 返回 `no_name`/`unknown_appid` 时使用
+  `GetAppList` 名称回退落库，同时保留 PICS 提供的本地化名。
 - `tests/test_sync_review.py`、`test_sync_recovery.py`、`test_sync_restart.py`、
   `test_parked_boundaries.py`、`test_force_boundaries.py`、`test_reconcile_state.py`：
   当前版本离线边界用例，覆盖强制任务断点隔离、重启恢复、已放行异常项隔离、
@@ -98,7 +99,8 @@ Set-Location ..
   `unknown_appids`；强制更新标志传递；WebAPI 末页省略或返回 `null`
   `have_more_results` 视为 `false`，非布尔值仍被拒绝；续页空数组与跨页/页内
   非递增 AppID 被拒绝；分页游标必须等于当前页最后一个 AppID，防止跳过数据；
-  HTTP 与网络异常仅保留状态码或异常类型，日志及 traceback 中不包含 API Key URL。
+  HTTP 与网络异常仅保留状态码或异常类型，日志及 traceback 中不包含 API Key URL；
+  `GetAppList` 的 `name` 字段被保留到 `AppList.entries`，非字符串名称被拒绝。
 - `tests/test_api.py`：Bearer token、未配置/未就绪/数据库错误与空结果分离、批次
   去重和限流、内部 app 详情；单行响应只使用统一 `SearchOutcome` 字段，不回传旧
   `results/count` 别名。

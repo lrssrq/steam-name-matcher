@@ -5,7 +5,7 @@ from gevent.timeout import Timeout
 
 import db
 import scheduler
-from steam_utils import SteamRequestError
+from steam_utils import AppList, SteamRequestError
 
 
 class FakeClient:
@@ -26,6 +26,59 @@ def _products(app_ids, label="Game"):
         }
         for app_id in app_ids
     }
+
+
+def test_initialize_uses_get_applist_names_when_pics_has_no_name(empty_catalog):
+    entries = [
+        (1, "AppList Name One"),
+        (2, "AppList Name Two"),
+        (3, "PICS Name Three"),
+    ]
+
+    def loader(app_ids, client):
+        result = {}
+        for app_id in app_ids:
+            if app_id == 3:
+                result[app_id] = {
+                    "name": "PICS Name Three",
+                    "names": {"schinese": "PICS 中文三"},
+                }
+            elif app_id == 1:
+                result[app_id] = {
+                    "name": "",
+                    "names": {},
+                    "unavailable": True,
+                    "reason": "no_name",
+                }
+            else:
+                result[app_id] = {
+                    "name": "",
+                    "names": {},
+                    "unavailable": True,
+                    "reason": "unknown_appid",
+                }
+        return result
+
+    result = scheduler.initialize_catalog(
+        client=FakeClient(),
+        app_list_loader=lambda: AppList(entries),
+        product_loader=loader,
+        retries=0,
+    )
+
+    assert result == {"status": "complete", "total": 3, "inserted": 3}
+    assert db.get_app_by_id(1)["name"] == "AppList Name One"
+    assert db.get_app_by_id(2)["name"] == "AppList Name Two"
+    assert db.get_app_by_id(3)["name"] == "PICS Name Three"
+    assert db.get_app_by_id(3)["localized"] == {"schinese": "PICS 中文三"}
+    assert db.get_all_app_ids() == {1, 2, 3}
+
+
+def test_load_app_list_carries_names_but_accepts_plain_id_loaders():
+    assert scheduler._load_app_list(
+        lambda: AppList([(1, " One "), (2, "")])
+    ) == [(1, "One"), (2, "")]
+    assert scheduler._load_app_list(lambda: [3, 3, 4]) == [(3, ""), (4, "")]
 
 
 def test_initialize_resumes_from_saved_progress_without_prompt(empty_catalog):
