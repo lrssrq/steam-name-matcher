@@ -47,6 +47,28 @@ USE_PROXY = os.getenv("USE_PROXY", "false").lower() not in ("false", "0", "no", 
 STEAM_TIMEOUT = _float_env("STEAM_TIMEOUT_SECONDS", 30.0, 1.0, 120.0)
 STEAM_RETRIES = _int_env("STEAM_RETRIES", 2, 0, 10)
 STEAM_RETRY_BACKOFF_SECONDS = _float_env("STEAM_RETRY_BACKOFF_SECONDS", 1.0, 0.0, 60.0)
+# WebSocket CM connection settings.  Per-node handshake/login timeouts are
+# bounded inside one overall round; failed nodes cool down before reuse.
+STEAM_NODE_CONNECT_TIMEOUT_SECONDS = _float_env(
+    "STEAM_NODE_CONNECT_TIMEOUT_SECONDS", 10.0, 1.0, 120.0
+)
+STEAM_LOGIN_TIMEOUT_SECONDS = _float_env(
+    "STEAM_LOGIN_TIMEOUT_SECONDS", 15.0, 1.0, 120.0
+)
+STEAM_MAX_CM_NODES_PER_ROUND = _int_env("STEAM_MAX_CM_NODES_PER_ROUND", 3, 1, 20)
+STEAM_CONNECT_ROUND_TIMEOUT_SECONDS = _float_env(
+    "STEAM_CONNECT_ROUND_TIMEOUT_SECONDS", 60.0, 5.0, 600.0
+)
+STEAM_DISCONNECT_TIMEOUT_SECONDS = _float_env(
+    "STEAM_DISCONNECT_TIMEOUT_SECONDS", 3.0, 0.1, 30.0
+)
+STEAM_CM_CACHE_SECONDS = _int_env("STEAM_CM_CACHE_SECONDS", 1800, 0, 86400)
+STEAM_CM_FAILURE_COOLDOWN_SECONDS = _int_env(
+    "STEAM_CM_FAILURE_COOLDOWN_SECONDS", 600, 0, 86400
+)
+STEAM_MAX_WS_MESSAGE_BYTES = _int_env(
+    "STEAM_MAX_WS_MESSAGE_BYTES", 32 * 1024 * 1024, 1024 * 1024, 256 * 1024 * 1024
+)
 # After this many attempts for the same unexplained missing AppID, keep it in
 # the durable pending_products queue and let the sync cursor move; the worker
 # retries the queue on subsequent cycles.

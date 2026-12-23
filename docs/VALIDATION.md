@@ -1,13 +1,13 @@
 # 验证记录
 
-验证日期：2026-12-22（Asia/Shanghai）。版本：`1.0.0-rc.3` 数据库格式基线。
+验证日期：2026-12-23（Asia/Shanghai）。版本：`1.0.0-rc.4` WebSocket 传输。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 141 passed |
+| 后端 `pytest` | 151 passed |
 | 后端与测试 `pyflakes` | 通过（无未使用导入/未定义名称） |
 | 前端 `npm test`（Vitest + Testing Library） | 45 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -17,6 +17,8 @@
 | 共享 OpenAPI/JSON Schema/样例 | 机器校验通过；真实 Flask 响应通过共享 Schema |
 | Compose/Nginx/Dockerfile/入口静态检查 | 通过（仅结构与源码约束，不等同于 Docker 引擎验收） |
 | SQLite 在线备份脚本 | 通过：完整性、计数、并发发布不覆盖、失败后无本任务临时文件残留 |
+| WebSocket 传输自动化 | 10 项通过：分片合并/上限、Ping/Pong、关闭超时、节点排序/缓存/冷却、节点切换、登录状态校验、禁用代理覆盖环境、调度器重建 |
+| 真实 Steam WebSocket 只读冒烟 | 通过：自动 CM 发现与匿名登录、当前/增量变更、10/100/1000 AppID 批次、多语言名称、断线重连 |
 
 执行的命令（PowerShell，仓库根目录）：
 
@@ -75,6 +77,10 @@ Set-Location ..
 - `tests/test_backup_concurrent_publish.py`：并发备份在检查与发布之间出现其他写入
   者时，后完成的任务必须抛 `FileExistsError`，不得覆盖已发布备份；在线备份测试
   同时确认不残留本任务的唯一临时文件。
+- `tests/test_steam_client.py`：WebSocket 二进制分片完整合并且上限触发断连清理；
+  Ping 应答 Pong、Pong 更新心跳状态；无对端关闭应答时断开仍限时完成；CM 节点按
+  负载选择、缓存、失败冷却和切换；每轮节点数上限；scheduler 在已连接但未登录时
+  重建客户端。
 - `tests/test_worker.py`：独立子进程启动真实 `worker.main()`，验证入口/日志、
   bootstrap、首次初始化周期与 `service_ready`；空目录拒绝就绪；格式不符时 worker
   以退出码 2 停止且不创建/修改任何表或数据。
@@ -128,9 +134,12 @@ Next.js production server，验证：
    隔离。已对 Compose/Dockerfile/入口做静态校验，需按运维手册在真实 Docker
    Engine 上补跑并观察 worker 日志和 `/ready`；`Dockerfile` 使用
    `node:22-alpine`，实际解析的 Node 版本需在构建时确认 ≥22.22.2。
-2. **真实 Steam 网络与长时间运行**：产品信息/变更请求、真实未知 AppID、网络超时、
-   补偿队列积压、强制刷新与重启恢复只用模拟响应验证；真实 Steam 长时间同步和
-   全新空卷完整初始化需在目标环境观察。
+2. **真实 Steam 网络与长时间运行**：已在本地代理网络完成 WebSocket 只读冒烟
+   （CM 获取/匿名登录、变更号与增量、10/100/1000 AppID 产品批次、多语言名称、
+   断线重连）；真实未知 AppID、网络超时、补偿队列积压、强制刷新、重启恢复、
+   长时间内存/连接稳定性，以及目标 Docker 环境的全新空卷完整初始化与增量同步
+   仍需在目标环境观察。`GetAppList` 的完整分页需要有效的 `STEAM_API_KEY`，本地
+   未使用生产密钥验证该分页。
 3. **真实 Cloudflare Turnstile**：没有使用生产/测试 Cloudflare key 或公网域名
    调用 siteverify；控制台 widget、真实浏览器挑战和 hostname 匹配需演练环境验证。
 4. **数据与部署操作**：没有访问或删除任何服务器数据库、Docker 卷或线上配置，没有

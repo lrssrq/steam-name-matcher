@@ -16,6 +16,7 @@ from typing import Any, Callable, Iterable
 
 import config
 import db
+from steam_client import client_is_ready
 from steam_utils import (
     SteamRequestError,
     _create_client,
@@ -63,7 +64,7 @@ def _now_iso() -> str:
 
 def _get_persistent_client():
     global _client
-    if _client is None or not getattr(_client, "connected", False):
+    if not client_is_ready(_client):
         _client = _create_client()
     return _client
 

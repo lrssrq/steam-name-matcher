@@ -1,6 +1,6 @@
 # steam-namer-matcher
 
-> 当前版本：**v1.0.0-rc.3**（当前数据库格式基线；不迁移旧开发版数据库）。
+> 当前版本：**v1.0.0-rc.4**（当前数据库格式基线；不迁移旧开发版数据库）。
 
 Steam 名称匹配工具：粘贴每行一个游戏名，自动或手动选择 Steam 游戏，并生成
 `[url=...]游戏名[/url]` BBCode。
@@ -26,6 +26,9 @@ Steam PICS / GetAppList ───────────────> worker.py
 
 - `worker` 是**唯一写入者**：负责数据库格式校验、初始化、补缺、名称核对和 PICS
   增量同步。只有全部批次写入成功才推进 `change_number`。
+- Steam CM 仅通过 `steam-rv` 的 WebSocket 连接工作；CM 节点按负载选择、失败冷却
+  并在单轮最多尝试 3 个。`USE_PROXY=true` 时，HTTP(S) Web API 和 WebSocket 共用
+  `HTTP_PROXY`（支持 `http(s)://` 和 `socks5(h)://`）。
 - `api` 没有发布端口，只读查询共享 SQLite；不初始化、不改写数据库、不启动调度器。
 - `web` 等待 `api` 的 `/ready` 健康检查通过。worker 未完成初始化/FTS 校验/核对时
   `/ready` 返回 503 `not_ready`。
@@ -62,7 +65,8 @@ cd /srv/steam-namer-matcher
 cp .env.example .env
 chmod 600 .env
 # 必填：TURNSTILE_SITE_KEY、TURNSTILE_SECRET_KEY、TURNSTILE_EXPECTED_HOSTNAME、
-#       SESSION_SECRET（>=32 字符）、INTERNAL_API_TOKEN（>=32 字符）
+#       SESSION_SECRET（>=32 字符）、INTERNAL_API_TOKEN（>=32 字符）和首次
+#       初始化 GetAppList 所需的 STEAM_API_KEY
 
 docker compose config --quiet
 docker compose build --pull

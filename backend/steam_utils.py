@@ -1,68 +1,23 @@
-import os
 import requests
-from urllib.parse import urlparse
-from steam.client import SteamClient
 import config
 import logging
+from steam_client import (
+    SteamConnectionError,
+    create_client as connect_steam_client,
+    requests_proxies,
+)
 
 logger = logging.getLogger(__name__)
-
-_proxy_dict = None
-_socks_available = False
-
 
 class SteamRequestError(RuntimeError):
     """A Steam list, PICS or product request did not return usable data."""
 
 
-def _setup_socks():
-    global _socks_available
-    if not config.USE_PROXY:
-        print("[proxy] disabled")
-        return
-    proxy = config.HTTP_PROXY
-    if not proxy:
-        return
-    try:
-        p = urlparse(proxy)
-        host = p.hostname
-        port = p.port or 10808
-
-        try:
-            import socks
-            import socket
-            socks.set_default_proxy(socks.SOCKS5, host, port)
-            socket.socket = socks.socksocket
-            os.environ.setdefault("SOCKS_PROXY", f"socks5://{host}:{port}")
-            _socks_available = True
-            print(f"[proxy] SOCKS5 {host}:{port}")
-        except ImportError:
-            print("[proxy] PySocks not installed, Steam TCP direct")
-    except Exception as e:
-        print(f"[proxy] config failed: {e}")
-
-
-_setup_socks()
-
-
-def _get_proxy():
-    global _proxy_dict
-    if _proxy_dict is None:
-        if config.USE_PROXY and config.HTTP_PROXY:
-            _proxy_dict = {"http": config.HTTP_PROXY, "https": config.HTTP_PROXY}
-        else:
-            _proxy_dict = {}
-    return _proxy_dict
-
-
 def _create_client():
-    if config.USE_PROXY and config.HTTP_PROXY:
-        os.environ.setdefault("HTTP_PROXY", config.HTTP_PROXY)
-        os.environ.setdefault("HTTPS_PROXY", config.HTTP_PROXY)
-    client = SteamClient()
-    client.anonymous_login()
-    client.verbose_debug = False
-    return client
+    try:
+        return connect_steam_client()
+    except SteamConnectionError as exc:
+        raise SteamRequestError(str(exc)) from exc
 
 
 def _parse_app_list_page(payload, current_cursor, seen_cursors, seen_pages):
@@ -149,7 +104,9 @@ def get_app_list():
             params["key"] = config.STEAM_API_KEY
 
         try:
-            resp = requests.get(url, params=params, timeout=30, proxies=_get_proxy())
+            resp = requests.get(
+                url, params=params, timeout=30, proxies=requests_proxies()
+            )
             resp.raise_for_status()
         except requests.RequestException as exc:
             raise SteamRequestError("Steam app-list request failed") from exc
@@ -270,8 +227,6 @@ def _get_product_info_batch(client, app_ids):
         entry.access_token = int(app_tokens.get(int(app_id), 0) or 0)
     message.body.meta_data_only = False
     message.body.num_prev_failed = 0
-    message.body.supports_package_tokens = 1
-
     job_id = client.send_job(message)
     if job_id is None:
         raise SteamRequestError("PICS product request did not return a job id")

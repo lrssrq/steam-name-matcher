@@ -63,8 +63,9 @@
 4. 磁盘至少容纳当前 SQLite + WAL + 一份备份 + Docker 镜像与缓存；检查 `df -h`、
    `docker system df`。
 5. 准备未提交的 `.env`：两个独立高熵值 `SESSION_SECRET`、`INTERNAL_API_TOKEN`
-   可用 `openssl rand -hex 32` 生成；Turnstile site/secret 必填。检查反代会覆盖
-   `X-Real-IP $remote_addr`，不向应用透传客户端伪造头。
+   可用 `openssl rand -hex 32` 生成；Turnstile site/secret 必填。首次初始化的
+   `GetAppList` 请求还需要 `STEAM_API_KEY`。检查反代会覆盖 `X-Real-IP $remote_addr`，
+   不向应用透传客户端伪造头。
 
 ## 3. 首次启动与隔离演练
 
@@ -74,7 +75,8 @@
 cd /srv/steam-namer-matcher
 cp .env.example .env
 chmod 600 .env
-# 填好 5 个必填值：Turnstile site/secret、hostname、SESSION_SECRET、INTERNAL_API_TOKEN
+# 填好 6 个必填值：Turnstile site/secret、hostname、SESSION_SECRET、
+# INTERNAL_API_TOKEN、首次初始化所需的 STEAM_API_KEY
 docker compose config --quiet
 docker compose build --pull
 docker compose up -d worker
@@ -266,6 +268,9 @@ docker compose logs -f --tail=100 worker
   `reconcile_task_mode` 续跑；不要中途删卷或修改 `change_number`。
 - **只更新网页**：`docker compose up -d --no-deps --build web`，不要重启 worker。
 - 不要把 worker 扩容到多副本，也不要绕过 Compose 另起 `init_db.py`。
+- worker 的 Steam CM 传输仅使用 WebSocket。直连无法匿名登录时，确认
+  `USE_PROXY=true` 且 `HTTP_PROXY` 是可用的 HTTP(S) 或 SOCKS5 URL；修改 `.env` 后
+  需重建 worker。不要把旧的匿名 TCP 登录当作回退方案。
 
 如果新版本改变了数据库格式且不提供迁移，worker 会用明确的格式错误退出，不会
 损坏原卷。此时回滚到仍支持该格式的版本，或确认旧数据无需保留后使用新卷重新初始化。
@@ -284,6 +289,7 @@ docker compose logs -f --tail=100 worker
 | 现象 | 检查 | 处理 |
 |---|---|---|
 | worker 退出码 2，日志 `Unsupported catalog database format` | 挂载卷/路径；`PRAGMA application_id` 与 `state.database_format`；`schema_version` | 不要删除或编辑旧文件。当前版本不迁移旧库；保留旧卷留档，改用新的空卷；`/ready` 的 `unsupported_format` 同样表示数据库不是当前格式 |
+| worker 反复提示 PICS 无响应或 `Steam anonymous login failed` | 日志中是否有 `Connected ... via WebSocket`；`USE_PROXY`、`HTTP_PROXY` 与出口网络；`STEAM_LOGIN_TIMEOUT_SECONDS` | 当前只支持 WebSocket 匿名登录。确认节点获取、TLS 与匿名登录；需要时配置 HTTP(S)/SOCKS5 代理并重建 worker，不要回退到 TCP |
 | `/ready` 503 `not_ready` / 原因 `initializing` | worker 日志、`init_status`、`last_init_error`、`last_reconcile_error` | 检查 Steam 连通性、磁盘、权限；让 worker 自动续跑；不要手工伪造 `service_ready=1` |
 | `/ready` 503 `reason=catalog_empty` 或 `fts_empty` | `apps` 与 `apps_fts` 行数、worker 初始化日志、磁盘 | 等待/修复初始化与 FTS；空目录或空 FTS 不得对外服务 |
 | `/ready` 503 `reason=unsupported_format` | 文件名/挂载卷是否旧开发版数据库 | 确认后使用当前格式新卷；不要尝试回填旧库 |
