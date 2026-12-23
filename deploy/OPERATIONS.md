@@ -1,7 +1,7 @@
 # 运维手册：部署、备份、升级与回滚
 
 > 适用版本：统一仓库 `main` 的当前数据库格式基线（Compose 项目名
-> `steam-namer-matcher`）。本版本只接受全新的当前格式数据库，不自动迁移旧开发版
+> `steam-name-matcher`）。本版本只接受全新的当前格式数据库，不自动迁移旧开发版
 > 数据库或数据卷。本手册不要求删除任何旧数据；确认旧数据无需保留后，请为当前
 > 格式使用新的空卷。
 
@@ -26,7 +26,7 @@
 - `TURNSTILE_EXPECTED_HOSTNAME`、会话密钥、Turnstile 密钥、内部 token 缺失或
   无效时，公开搜索路由返回 503 `not_configured`，是预期的 fail-closed 行为。
 
-默认项目名的卷名是 `steam-namer-matcher_catalog-data`（以 `docker volume ls` 与
+默认项目名的卷名是 `steam-name-matcher_catalog-data`（以 `docker volume ls` 与
 `docker compose config` 为准）。使用 `-p snm-rehearsal` 时卷名随之变化。
 
 ## 1. 数据库格式边界
@@ -34,7 +34,8 @@
 当前格式由以下独立标识定义：
 
 - SQLite 文件头 `PRAGMA application_id = 0x534e4d31`（`SNM1`）。
-- `state.database_format = steam-namer-matcher-catalog-v1`。
+- `state.database_format = steam-namer-matcher-catalog-v1`（持久化格式标识；
+  项目改名后刻意保留旧值，以兼容已有当前格式数据卷）。
 - `state.schema_version = 1`、`state.fts_version = 1`。
 
 `worker` 启动时：
@@ -56,7 +57,7 @@
 
 1. 记录当前仓库提交并确认工作区干净：`git status --short --branch`。
 2. 准备 Docker Engine 24+、Compose v2、正式域名与 TLS 证书；反向代理示例见
-   `deploy/nginx/steam-namer-matcher.conf`，应放在 Nginx 的 `http {}` 上下文。
+   `deploy/nginx/steam-name-matcher.conf`，应放在 Nginx 的 `http {}` 上下文。
 3. Cloudflare Turnstile：为正式主机名创建 widget，记录 site key / secret key；
    `TURNSTILE_EXPECTED_HOSTNAME` 必须是 siteverify 返回的裸主机名。预发布环境使用
    独立配置。
@@ -72,7 +73,7 @@
 建议先在独立项目/端口/测试域名和独立 Turnstile widget 上演练：
 
 ```bash
-cd /srv/steam-namer-matcher
+cd /srv/steam-name-matcher
 cp .env.example .env
 chmod 600 .env
 # 填好 6 个必填值：Turnstile site/secret、hostname、SESSION_SECRET、
@@ -168,7 +169,7 @@ timer 定时执行。第一段返回非零时必须保留容器内临时备份�
 把 `BACKUP` 替换为第一段输出的精确文件名（变量不会跨 shell 保留）：
 
 ```bash
-cd /srv/steam-namer-matcher
+cd /srv/steam-name-matcher
 BACKUP="steam_names-YYYY-MM-DD-HHMMSS.db"   # 替换为已校验备份的精确文件名
 docker compose exec -T worker rm "/data/backups/$BACKUP"
 ```
@@ -251,7 +252,7 @@ docker compose logs --tail=100 worker
 ## 7. 升级到后续版本（保留当前格式卷）
 
 ```bash
-cd /srv/steam-namer-matcher
+cd /srv/steam-name-matcher
 # 1) 先按第 4 节做在线备份并记录提交/镜像摘要
 git pull --ff-only
 # 2) 构建并重建服务（卷保留）

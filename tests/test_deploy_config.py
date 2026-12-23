@@ -18,11 +18,11 @@ def _compose() -> dict:
 
 def test_compose_has_exactly_web_api_worker_and_only_web_publishes_a_loopback_port():
     compose = _compose()
-    assert compose["name"] == "steam-namer-matcher"
+    assert compose["name"] == "steam-name-matcher"
     services = compose["services"]
     assert set(services) == {"web", "api", "worker"}
-    assert services["worker"]["image"] == "steam-namer-matcher-backend:local"
-    assert services["web"]["image"] == "steam-namer-matcher-web:local"
+    assert services["worker"]["image"] == "steam-name-matcher-backend:local"
+    assert services["web"]["image"] == "steam-name-matcher-web:local"
 
     assert services["web"]["ports"] == ["127.0.0.1:${WEB_PORT:-3000}:3000"]
     assert "ports" not in services["api"]
@@ -94,10 +94,10 @@ def test_dockerfiles_run_as_non_root_and_use_the_expected_build_layout():
 
 
 def test_nginx_example_overwrites_client_ip_and_never_proxies_directly_to_python():
-    nginx = (ROOT / "deploy" / "nginx" / "steam-namer-matcher.conf").read_text(
+    nginx = (ROOT / "deploy" / "nginx" / "steam-name-matcher.conf").read_text(
         encoding="utf-8"
     )
-    assert "proxy_pass http://steam_namer_matcher_web;" in nginx
+    assert "proxy_pass http://steam_name_matcher_web;" in nginx
     assert "server 127.0.0.1:3000;" in nginx
     assert "proxy_set_header X-Real-IP $remote_addr;" in nginx
     assert "proxy_set_header X-Forwarded-Proto $scheme;" in nginx

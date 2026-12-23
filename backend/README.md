@@ -3,6 +3,10 @@
 后端统一计算价格识别、匹配类型与排序。完整架构、环境变量和部署说明见
 [仓库根 README](../README.md) 与[运维手册](../deploy/OPERATIONS.md)。
 
+> 项目名已改为 `steam-name-matcher`。持久化格式标识
+> `steam-namer-matcher-catalog-v1` 为兼容已有数据而保留，不属于品牌名称；
+> 当前格式卷无需重建或迁移。
+
 ## 入口
 
 | 命令 | 用途 |

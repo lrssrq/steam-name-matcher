@@ -29,6 +29,8 @@ FTS_VERSION = "1"
 # Independent from the historical schema_version numbering.  A pre-release
 # database may also have called itself "version 1"; only this marker identifies
 # the current catalog format.
+# Keep this persisted format identifier unchanged after the project rename so
+# existing current-format volumes remain usable without reinitialization.
 DATABASE_FORMAT = "steam-namer-matcher-catalog-v1"
 # SQLite file-header application id ("SNM1") so a wrong volume mount is rejected
 # even before looking at any table.
