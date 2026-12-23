@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import traceback
 from types import SimpleNamespace
 
 import pytest
+import requests
 from steam.client import SteamClient
 
 import config
@@ -162,6 +164,126 @@ def test_app_list_rejects_non_boolean_have_more_results(monkeypatch):
 
     with pytest.raises(steam_utils.SteamRequestError, match="non-boolean"):
         steam_utils.get_app_list()
+
+
+def test_app_list_continuation_empty_page_is_rejected(monkeypatch):
+    pages = [
+        _app_page(
+            {
+                "apps": [{"appid": 10}, {"appid": 20}],
+                "have_more_results": True,
+                "last_appid": 20,
+            }
+        ),
+        _app_page({"apps": []}),
+    ]
+    calls = []
+
+    def fake_get(url, *, params, timeout):
+        calls.append(params["last_appid"])
+        return FakeListResponse(pages.pop(0))
+
+    monkeypatch.setattr(steam_utils, "http_get", fake_get)
+
+    with pytest.raises(
+        steam_utils.SteamRequestError, match="continuation returned no apps"
+    ):
+        steam_utils.get_app_list()
+    assert calls == [0, 20]
+
+
+@pytest.mark.parametrize(
+    "second_page",
+    [
+        [10, 15],
+        [5, 12],
+        [30, 25],
+        [30, 30],
+    ],
+)
+def test_app_list_rejects_non_advancing_appids(monkeypatch, second_page):
+    pages = [
+        _app_page(
+            {
+                "apps": [{"appid": 10}, {"appid": 20}],
+                "have_more_results": True,
+                "last_appid": 20,
+            }
+        ),
+        _app_page(
+            {
+                "apps": [{"appid": app_id} for app_id in second_page],
+                "have_more_results": False,
+            }
+        ),
+    ]
+
+    monkeypatch.setattr(
+        steam_utils,
+        "http_get",
+        lambda url, *, params, timeout: FakeListResponse(pages.pop(0)),
+    )
+
+    with pytest.raises(
+        steam_utils.SteamRequestError, match="AppIDs did not advance in order"
+    ):
+        steam_utils.get_app_list()
+
+
+def test_app_list_http_error_hides_api_key_in_message_and_traceback(monkeypatch):
+    secret = "fake-app-list-api-key-for-test"
+    monkeypatch.setattr(config, "STEAM_API_KEY", secret)
+    response = requests.Response()
+    response.status_code = 403
+    response.url = (
+        "https://api.steampowered.com/IStoreService/GetAppList/v1/"
+        f"?key={secret}&last_appid=0"
+    )
+    original = requests.HTTPError(
+        f"403 Client Error: Forbidden for url: {response.url}",
+        response=response,
+    )
+
+    def fake_get(url, *, params, timeout):
+        raise original
+
+    monkeypatch.setattr(steam_utils, "http_get", fake_get)
+
+    with pytest.raises(steam_utils.SteamRequestError) as raised:
+        steam_utils.get_app_list()
+
+    error = raised.value
+    assert str(error) == "Steam app-list request failed (HTTP 403)"
+    assert error.__cause__ is None
+    assert error.__suppress_context__ is True
+    rendered = "".join(
+        traceback.format_exception(type(error), error, error.__traceback__)
+    )
+    assert secret not in rendered
+    assert "HTTP 403" in rendered
+
+
+def test_app_list_network_error_hides_api_key_and_uses_exception_type(monkeypatch):
+    secret = "fake-app-list-network-key-for-test"
+    original = requests.ConnectionError(
+        f"Max retries exceeded with url: /IStoreService/GetAppList/v1/?key={secret}"
+    )
+
+    def fake_get(url, *, params, timeout):
+        raise original
+
+    monkeypatch.setattr(steam_utils, "http_get", fake_get)
+
+    with pytest.raises(steam_utils.SteamRequestError) as raised:
+        steam_utils.get_app_list()
+
+    error = raised.value
+    assert str(error) == "Steam app-list request failed (ConnectionError)"
+    assert error.__cause__ is None
+    rendered = "".join(
+        traceback.format_exception(type(error), error, error.__traceback__)
+    )
+    assert secret not in rendered
 
 
 def test_app_list_rejects_non_advancing_or_repeated_cursor(monkeypatch):

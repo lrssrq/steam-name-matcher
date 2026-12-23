@@ -56,6 +56,14 @@ def _parse_app_list_page(payload, current_cursor, seen_cursors, seen_pages):
     if page_signature in seen_pages:
         raise SteamRequestError("Steam app-list pagination returned a repeated page")
 
+    if current_cursor and not page_ids:
+        raise SteamRequestError("Steam app-list continuation returned no apps")
+    if page_ids and (
+        page_ids[0] <= current_cursor
+        or any(a >= b for a, b in zip(page_ids, page_ids[1:]))
+    ):
+        raise SteamRequestError("Steam app-list AppIDs did not advance in order")
+
     next_cursor = current_cursor
     if have_more:
         if not page_ids:
@@ -111,7 +119,11 @@ def get_app_list():
             resp = http_get(url, params=params, timeout=30)
             resp.raise_for_status()
         except (requests.RequestException, SteamConnectionError) as exc:
-            raise SteamRequestError("Steam app-list request failed") from exc
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            detail = f"HTTP {status}" if status is not None else type(exc).__name__
+            raise SteamRequestError(
+                f"Steam app-list request failed ({detail})"
+            ) from None
         try:
             payload = resp.json()
         except ValueError as exc:
