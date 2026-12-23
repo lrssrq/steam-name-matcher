@@ -54,4 +54,3 @@ def test_disconnect_bounds_entire_close(blocked):
         assert c._closed and c.socket is None
     finally:
         c._force_close()
-

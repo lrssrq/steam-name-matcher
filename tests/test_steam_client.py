@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from types import SimpleNamespace
 
+import gevent
 import pytest
 from steam.enums import EResult
 from wsproto import events as wsevents
@@ -114,6 +115,48 @@ def test_disconnect_is_bounded_when_peer_does_not_answer_close():
     assert connection.server_addr is None
 
 
+def test_disconnect_preserves_a_caller_timeout():
+    connection = _connection(disconnect_timeout=1)
+    connection.ws = SimpleNamespace(
+        state=ConnectionState.OPEN, send=lambda event: b"close"
+    )
+    connection.socket = SimpleNamespace(
+        sendall=lambda data: gevent.sleep(5),
+        shutdown=lambda how: None,
+        close=lambda: None,
+    )
+    connection._send_lock.acquire()
+    outer = gevent.Timeout(0.05)
+    started = time.monotonic()
+    try:
+        with pytest.raises(gevent.Timeout) as raised:
+            with outer:
+                connection.disconnect()
+        assert raised.value is outer
+        assert time.monotonic() - started < 0.3
+        assert connection._closed is True
+        assert connection.socket is None
+    finally:
+        connection._send_lock.release()
+        connection._force_close()
+
+
+def test_connection_connect_preserves_a_caller_timeout_and_cleans_up(monkeypatch):
+    connection = steam_client.SteamWebSocketConnection()
+    monkeypatch.setattr(
+        connection, "_open_transport", lambda host, port: gevent.sleep(5)
+    )
+    outer = gevent.Timeout(0.05)
+
+    with pytest.raises(gevent.Timeout) as raised:
+        with outer:
+            connection.connect(("example.invalid", 443))
+
+    assert raised.value is outer
+    assert connection._closed is True
+    assert connection.socket is None
+
+
 def test_node_directory_prefers_low_load_and_cools_failed_nodes(monkeypatch):
     monkeypatch.setattr(config, "STEAM_MAX_CM_NODES_PER_ROUND", 2)
     monkeypatch.setattr(config, "STEAM_CM_CACHE_SECONDS", 1800)
@@ -185,6 +228,18 @@ def test_disabled_proxy_explicitly_overrides_ambient_environment(monkeypatch):
         "https": None,
         "all": None,
     }
+
+
+def test_http_proxy_without_port_defaults_to_port_80(monkeypatch):
+    monkeypatch.setattr(config, "USE_PROXY", True)
+    monkeypatch.setattr(config, "HTTP_PROXY", "http://localhost")
+
+    proxy = steam_client._configured_proxy()
+
+    assert proxy is not None
+    assert proxy.scheme == "http"
+    assert proxy.host == "localhost"
+    assert proxy.port == 80
 
 
 def test_fetch_cm_nodes_sorts_lowest_weighted_load_and_passes_proxy_settings(monkeypatch):
@@ -369,6 +424,125 @@ def test_connect_round_attempts_no_more_than_configured_nodes(monkeypatch):
             nodes, client_factory=FailedClient, directory=directory
         )
     assert attempts == ["node0.example:443", "node1.example:443"]
+
+
+def test_create_client_deadline_covers_slow_node_discovery(monkeypatch):
+    monkeypatch.setattr(config, "STEAM_CONNECT_ROUND_TIMEOUT_SECONDS", 0.05)
+
+    class SlowDirectory:
+        def candidates(self, force_refresh=False):
+            gevent.sleep(0.15)
+            return [steam_client.CMNode("late.example", 443)]
+
+    factory_calls = []
+    monkeypatch.setattr(steam_client, "node_directory", SlowDirectory())
+    monkeypatch.setattr(
+        steam_client,
+        "SteamWebSocketClient",
+        lambda: factory_calls.append(True),
+    )
+    started = time.monotonic()
+
+    with pytest.raises(steam_client.SteamConnectionError, match="discovery"):
+        steam_client.create_client()
+
+    assert time.monotonic() - started < 0.3
+    assert factory_calls == []
+
+
+def test_create_client_deadline_covers_forced_refresh(monkeypatch):
+    monkeypatch.setattr(config, "STEAM_CONNECT_ROUND_TIMEOUT_SECONDS", 0.08)
+    calls = []
+
+    class SlowDirectory:
+        def candidates(self, force_refresh=False):
+            calls.append(force_refresh)
+            if not force_refresh:
+                gevent.sleep(0.03)
+                return []
+            gevent.sleep(0.15)
+            return [steam_client.CMNode("late.example", 443)]
+
+    factory_calls = []
+    monkeypatch.setattr(steam_client, "node_directory", SlowDirectory())
+    monkeypatch.setattr(
+        steam_client,
+        "SteamWebSocketClient",
+        lambda: factory_calls.append(True),
+    )
+
+    with pytest.raises(steam_client.SteamConnectionError, match="discovery"):
+        steam_client.create_client()
+
+    assert calls == [False, True]
+    assert factory_calls == []
+
+
+def test_create_client_preserves_a_caller_timeout_during_discovery(monkeypatch):
+    monkeypatch.setattr(config, "STEAM_CONNECT_ROUND_TIMEOUT_SECONDS", 30)
+
+    class NeverDirectory:
+        def candidates(self, force_refresh=False):
+            gevent.sleep(5)
+            return [steam_client.CMNode("late.example", 443)]
+
+    monkeypatch.setattr(steam_client, "node_directory", NeverDirectory())
+    outer = gevent.Timeout(0.05)
+
+    with pytest.raises(gevent.Timeout) as raised:
+        with outer:
+            steam_client.create_client()
+
+    assert raised.value is outer
+
+
+def test_connect_round_preserves_caller_timeout_during_login(monkeypatch):
+    for name, value in {
+        "STEAM_MAX_CM_NODES_PER_ROUND": 3,
+        "STEAM_CONNECT_ROUND_TIMEOUT_SECONDS": 30,
+        "STEAM_NODE_CONNECT_TIMEOUT_SECONDS": 5,
+        "STEAM_LOGIN_TIMEOUT_SECONDS": 5,
+        "STEAM_CM_FAILURE_COOLDOWN_SECONDS": 600,
+    }.items():
+        monkeypatch.setattr(config, name, value)
+    node = steam_client.CMNode("slow-login.example", 443)
+    directory = steam_client.CMNodeDirectory(
+        fetcher=lambda: [node], clock=time.monotonic
+    )
+
+    class SlowLoginClient:
+        def __init__(self):
+            self.connected = False
+            self.logged_on = False
+            self.disconnected = False
+
+        def connect_node(self, candidate):
+            self.connected = True
+            return True
+
+        def anonymous_login(self):
+            gevent.sleep(5)
+            return EResult.OK
+
+        def disconnect(self):
+            self.disconnected = True
+            self.connected = False
+            self.logged_on = False
+
+    client = SlowLoginClient()
+    outer = gevent.Timeout(0.05)
+
+    with pytest.raises(gevent.Timeout) as raised:
+        with outer:
+            steam_client._connect_round(
+                [node],
+                client_factory=lambda: client,
+                directory=directory,
+            )
+
+    assert raised.value is outer
+    assert client.disconnected is True
+    assert directory.candidates() == [node]
 
 
 def test_scheduler_recreates_connected_but_logged_off_client(monkeypatch):

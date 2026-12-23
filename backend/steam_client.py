@@ -116,7 +116,7 @@ def _configured_proxy() -> _Proxy | None:
     return _Proxy(
         scheme=scheme,
         host=parsed.hostname,
-        port=parsed.port or (1080 if scheme.startswith("socks") else 8080),
+        port=parsed.port or (1080 if scheme.startswith("socks") else 80),
         username=unquote(parsed.username) if parsed.username is not None else None,
         password=unquote(parsed.password) if parsed.password is not None else None,
     )
@@ -458,7 +458,10 @@ class SteamWebSocketConnection(WebSocketConnection):
         try:
             self._open_transport(host, int(port))
         except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit, GreenletExit)):
+            if isinstance(
+                exc, (KeyboardInterrupt, SystemExit, GreenletExit, gevent.Timeout)
+            ):
+                self._force_close()
                 raise
             logger.warning(
                 "Steam WebSocket connection to %s:%s failed before handshake: %s",
@@ -539,10 +542,11 @@ class SteamWebSocketConnection(WebSocketConnection):
             return
         self._closing = True
         self._handshake_ok = False
+        timer = gevent.Timeout(self.disconnect_timeout)
         try:
             # One deadline covers lock acquisition, sending the close frame,
             # shutdown, and waiting for the peer's close response.
-            with gevent.Timeout(self.disconnect_timeout):
+            with timer:
                 if self.ws.state == ConnectionState.OPEN and self.socket is not None:
                     self.event_wsdisconnected.clear()
                     try:
@@ -559,14 +563,14 @@ class SteamWebSocketConnection(WebSocketConnection):
                             self.socket.shutdown(gsocket.SHUT_WR)
                         except OSError:
                             pass
-                    except gevent.Timeout:
-                        raise
                     except Exception:
                         logger.debug(
                             "Steam WebSocket close frame failed", exc_info=True
                         )
                     self.event_wsdisconnected.wait()
-        except gevent.Timeout:
+        except gevent.Timeout as exc:
+            if exc is not timer:
+                raise
             logger.debug(
                 "Steam WebSocket close exceeded %.3fs",
                 self.disconnect_timeout,
@@ -732,7 +736,10 @@ class SteamWebSocketClient(SteamClient):
                 try:
                     greenlet.kill(block=False)
                 except BaseException as exc:
-                    if isinstance(exc, (KeyboardInterrupt, SystemExit, GreenletExit)):
+                    if isinstance(
+                        exc,
+                        (KeyboardInterrupt, SystemExit, GreenletExit, gevent.Timeout),
+                    ):
                         raise
         try:
             self.connection.disconnect()
@@ -742,15 +749,48 @@ class SteamWebSocketClient(SteamClient):
             self.emit(self.EVENT_DISCONNECTED)
 
 
+def _close_client_with_budget(client, deadline: float) -> None:
+    if client is None:
+        return
+    remaining = min(
+        config.STEAM_DISCONNECT_TIMEOUT_SECONDS,
+        max(0.05, deadline - time.monotonic()),
+    )
+    connection = getattr(client, "connection", None)
+    if connection is not None and hasattr(connection, "disconnect_timeout"):
+        try:
+            connection.disconnect_timeout = min(
+                float(connection.disconnect_timeout), remaining
+            )
+        except (TypeError, ValueError):
+            pass
+    timer = gevent.Timeout(remaining)
+    try:
+        with timer:
+            client.disconnect()
+    except gevent.Timeout as exc:
+        if exc is not timer:
+            raise
+        logger.debug("Timed out closing rejected Steam CM client")
+    except BaseException as exc:
+        if isinstance(
+            exc, (KeyboardInterrupt, SystemExit, GreenletExit)
+        ):
+            raise
+        logger.debug("Failed to close rejected Steam CM client", exc_info=True)
+
+
 def _connect_round(
     candidates: list[CMNode],
     *,
+    deadline: float | None = None,
     client_factory: Callable[[], SteamClient] | None = None,
     directory: CMNodeDirectory | None = None,
 ) -> SteamClient:
     directory = directory or node_directory
     factory = client_factory or SteamWebSocketClient
-    deadline = time.monotonic() + config.STEAM_CONNECT_ROUND_TIMEOUT_SECONDS
+    if deadline is None:
+        deadline = time.monotonic() + config.STEAM_CONNECT_ROUND_TIMEOUT_SECONDS
     tried = 0
     for node in candidates[: config.STEAM_MAX_CM_NODES_PER_ROUND]:
         remaining = deadline - time.monotonic()
@@ -760,17 +800,31 @@ def _connect_round(
         client = None
         try:
             client = factory()
-            with gevent.Timeout(
+            connect_timer = gevent.Timeout(
                 min(config.STEAM_NODE_CONNECT_TIMEOUT_SECONDS, remaining)
-            ):
-                connected = client.connect_node(node)
+            )
+            try:
+                with connect_timer:
+                    connected = client.connect_node(node)
+            except gevent.Timeout as exc:
+                if exc is not connect_timer:
+                    raise
+                raise SteamConnectionError("WebSocket handshake timed out") from exc
             if not connected:
                 raise SteamConnectionError("WebSocket handshake failed")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise SteamConnectionError("connection round timeout exceeded")
-            with gevent.Timeout(min(config.STEAM_LOGIN_TIMEOUT_SECONDS, remaining)):
-                result = client.anonymous_login()
+            login_timer = gevent.Timeout(
+                min(config.STEAM_LOGIN_TIMEOUT_SECONDS, remaining)
+            )
+            try:
+                with login_timer:
+                    result = client.anonymous_login()
+            except gevent.Timeout as exc:
+                if exc is not login_timer:
+                    raise
+                raise SteamConnectionError("anonymous login timed out") from exc
             if result != EResult.OK or not client_is_ready(client):
                 raise SteamConnectionError(
                     "anonymous login failed: "
@@ -782,28 +836,20 @@ def _connect_round(
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit, GreenletExit)):
                 raise
-            directory.mark_failure(node)
-            logger.warning("Steam CM node %s failed: %s", node.endpoint, exc)
-            if client is not None:
-                remaining = max(0.05, deadline - time.monotonic())
-                connection = getattr(client, "connection", None)
-                if connection is not None and hasattr(
-                    connection, "disconnect_timeout"
-                ):
-                    try:
-                        connection.disconnect_timeout = min(
-                            float(connection.disconnect_timeout), remaining
-                        )
-                    except (TypeError, ValueError):
-                        pass
-                try:
-                    client.disconnect()
-                except BaseException as close_exc:
-                    if isinstance(close_exc, (KeyboardInterrupt, SystemExit)):
-                        raise
-                    logger.debug(
-                        "Failed to close rejected Steam CM client", exc_info=True
-                    )
+            caller_timeout = isinstance(exc, gevent.Timeout)
+            if not caller_timeout:
+                directory.mark_failure(node)
+                logger.warning("Steam CM node %s failed: %s", node.endpoint, exc)
+            try:
+                _close_client_with_budget(client, deadline)
+            except gevent.Timeout:
+                if not caller_timeout:
+                    raise
+                logger.debug(
+                    "Timed out closing rejected Steam CM client", exc_info=True
+                )
+            if caller_timeout:
+                raise
 
     raise SteamConnectionError(
         f"Unable to establish an authenticated Steam WebSocket connection "
@@ -813,13 +859,37 @@ def _connect_round(
 
 def create_client() -> SteamClient:
     """Return a connected, anonymously logged-on WebSocket Steam client."""
-    candidates = node_directory.candidates()
+    deadline = time.monotonic() + config.STEAM_CONNECT_ROUND_TIMEOUT_SECONDS
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise SteamConnectionError(
+            "connection round timeout exceeded before CM node discovery"
+        )
+    discovery_timer = gevent.Timeout(remaining)
+    candidates: list[CMNode] = []
+    try:
+        with discovery_timer:
+            candidates = node_directory.candidates()
+            if not candidates and deadline - time.monotonic() > 0:
+                # All cached nodes may be in cooldown.  One forced list refresh
+                # is allowed, but a failed node stays excluded until cooldown.
+                candidates = node_directory.candidates(force_refresh=True)
+    except gevent.Timeout as exc:
+        if exc is not discovery_timer:
+            raise
+        raise SteamConnectionError(
+            "Steam CM node discovery exceeded the connection round timeout"
+        ) from exc
     if not candidates:
-        # All cached nodes may be in cooldown.  One forced list refresh is
-        # allowed, but a failed node stays excluded until its cooldown expires.
-        candidates = node_directory.candidates(force_refresh=True)
-    if not candidates:
+        if deadline - time.monotonic() <= 0:
+            raise SteamConnectionError(
+                "Steam connection round timed out during CM node discovery"
+            )
         raise SteamConnectionError(
             "No eligible Steam CM nodes: all known endpoints are cooling down"
         )
-    return _connect_round(candidates)
+    if deadline - time.monotonic() <= 0:
+        raise SteamConnectionError(
+            "Steam connection round timed out after CM node discovery"
+        )
+    return _connect_round(candidates, deadline=deadline)

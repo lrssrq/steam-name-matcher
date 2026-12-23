@@ -1,6 +1,6 @@
 # steam-namer-matcher
 
-> 当前版本：**v1.0.0-rc.5**（当前数据库格式基线；不迁移旧开发版数据库）。
+> 当前版本：**v1.0.0-rc.6**（当前数据库格式基线；不迁移旧开发版数据库）。
 
 Steam 名称匹配工具：粘贴每行一个游戏名，自动或手动选择 Steam 游戏，并生成
 `[url=...]游戏名[/url]` BBCode。
@@ -30,7 +30,8 @@ Steam PICS / GetAppList ───────────────> worker.py
   并在单轮最多尝试 3 个，首轮优先分散主机并尽量包含一个 443 节点。
   `USE_PROXY=true` 时，Steam Web API 与 WebSocket 共用 `HTTP_PROXY`，支持 `http://`
   CONNECT 代理与 `socks5://`/`socks5h://`（`socks5` 本地解析 DNS，`socks5h` 由代理
-  解析）；`https://` 代理 URL 会明确报错。未启用代理时 HTTP Session 使用
+  解析；省略端口时 HTTP 默认 80、SOCKS 默认 1080）；`https://` 代理 URL 会明确
+  报错。未启用代理时 HTTP Session 使用
   `trust_env=False`，不会继承环境中的 `ALL_PROXY` 等代理变量。可通过
   `REQUESTS_CA_BUNDLE`（或 `CURL_CA_BUNDLE`）指定自定义 CA 证书文件，同时用于
   Steam HTTP 与 WebSocket TLS。
