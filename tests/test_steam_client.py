@@ -152,11 +152,39 @@ def test_node_directory_prefers_low_load_and_cools_failed_nodes(monkeypatch):
     assert fetches["count"] == 1
 
 
+def test_node_directory_diversifies_hosts_and_includes_a_443_node(monkeypatch):
+    monkeypatch.setattr(config, "STEAM_MAX_CM_NODES_PER_ROUND", 3)
+    nodes = [
+        steam_client.CMNode("a.example", 27020, load=1, wtd_load=1),
+        steam_client.CMNode("a.example", 27019, load=2, wtd_load=2),
+        steam_client.CMNode("b.example", 27020, load=3, wtd_load=3),
+        steam_client.CMNode("d.example", 443, load=4, wtd_load=4),
+        steam_client.CMNode("e.example", 443, load=5, wtd_load=5),
+    ]
+    directory = steam_client.CMNodeDirectory(
+        fetcher=lambda: nodes, clock=time.monotonic
+    )
+
+    selected = directory.candidates()
+
+    assert len(selected) == 3
+    assert len({node.host for node in selected}) == 3
+    assert {node.endpoint for node in selected} == {
+        "a.example:27020",
+        "b.example:27020",
+        "d.example:443",
+    }
+
+
 def test_disabled_proxy_explicitly_overrides_ambient_environment(monkeypatch):
     monkeypatch.setattr(config, "USE_PROXY", False)
     monkeypatch.setattr(config, "HTTP_PROXY", "http://proxy.example:3128")
 
-    assert steam_client.requests_proxies() == {"http": None, "https": None}
+    assert steam_client.requests_proxies() == {
+        "http": None,
+        "https": None,
+        "all": None,
+    }
 
 
 def test_fetch_cm_nodes_sorts_lowest_weighted_load_and_passes_proxy_settings(monkeypatch):
@@ -177,11 +205,11 @@ def test_fetch_cm_nodes_sorts_lowest_weighted_load_and_passes_proxy_settings(mon
                 }
             }
 
-    def fake_get(url, params, timeout, proxies):
-        calls.update(url=url, params=params, timeout=timeout, proxies=proxies)
+    def fake_get(url, *, params, timeout):
+        calls.update(url=url, params=params, timeout=timeout)
         return Response()
 
-    monkeypatch.setattr(steam_client.requests, "get", fake_get)
+    monkeypatch.setattr(steam_client, "http_get", fake_get)
     monkeypatch.setattr(config, "USE_PROXY", True)
     monkeypatch.setattr(config, "HTTP_PROXY", "socks5h://proxy.example:1080")
 
@@ -193,10 +221,72 @@ def test_fetch_cm_nodes_sorts_lowest_weighted_load_and_passes_proxy_settings(mon
     ]
     assert calls["params"]["cmtype"] == "websockets"
     assert calls["timeout"] == 7
-    assert calls["proxies"] == {
-        "http": "socks5h://proxy.example:1080",
-        "https": "socks5h://proxy.example:1080",
-    }
+
+
+def test_http_session_ignores_ambient_all_proxy(monkeypatch):
+    monkeypatch.setattr(config, "USE_PROXY", False)
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:3128")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    session = steam_client.create_http_session()
+    try:
+        assert session.trust_env is False
+        assert session.proxies == {}
+    finally:
+        session.close()
+
+
+def test_http_session_uses_configured_proxy_and_preserves_custom_ca(monkeypatch):
+    monkeypatch.setattr(config, "USE_PROXY", True)
+    monkeypatch.setattr(config, "HTTP_PROXY", "socks5h://proxy.example:1080")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "C:/custom-ca/ca.pem")
+    session = steam_client.create_http_session()
+    try:
+        assert session.trust_env is False
+        assert session.proxies == {
+            "http": "socks5h://proxy.example:1080",
+            "https": "socks5h://proxy.example:1080",
+        }
+        assert session.verify == "C:/custom-ca/ca.pem"
+    finally:
+        session.close()
+
+
+def test_https_proxy_url_is_explicitly_rejected(monkeypatch):
+    monkeypatch.setattr(config, "USE_PROXY", True)
+    monkeypatch.setattr(config, "HTTP_PROXY", "https://proxy.example:443")
+
+    with pytest.raises(steam_client.SteamConnectionError, match="HTTPS proxy URLs"):
+        steam_client._configured_proxy()
+    with pytest.raises(steam_client.SteamConnectionError, match="HTTPS proxy URLs"):
+        steam_client.create_http_session()
+
+
+@pytest.mark.parametrize(
+    ("scheme", "remote_dns"),
+    [
+        ("socks4", False),
+        ("socks4a", True),
+        ("socks5", False),
+        ("socks5h", True),
+    ],
+)
+def test_socks_proxy_rdns_policy_matches_scheme(monkeypatch, scheme, remote_dns):
+    captured = {}
+    sentinel = object()
+
+    def fake_create_connection(*args, **kwargs):
+        captured.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(config, "USE_PROXY", True)
+    monkeypatch.setattr(config, "HTTP_PROXY", f"{scheme}://127.0.0.1:1080")
+    import socks
+
+    monkeypatch.setattr(socks, "create_connection", fake_create_connection)
+
+    assert steam_client._open_target_socket("localhost", 443, 1) is sentinel
+    assert captured["proxy_rdns"] is remote_dns
 
 
 def test_connect_round_switches_nodes_and_requires_logged_on(monkeypatch):

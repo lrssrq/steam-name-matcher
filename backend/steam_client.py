@@ -15,13 +15,13 @@ from __future__ import annotations
 import base64
 import logging
 import math
+import os
 import ssl
 import time
 from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import unquote, urlparse
 
-import certifi
 import gevent
 import requests
 from gevent import event, socket as gsocket
@@ -85,16 +85,32 @@ class _Proxy:
     password: str | None = None
 
 
-def _configured_proxy() -> _Proxy | None:
+SUPPORTED_PROXY_SCHEMES = {"http", "socks5", "socks5h", "socks4", "socks4a"}
+
+
+def _proxy_url() -> str | None:
     if not (config.USE_PROXY and config.HTTP_PROXY):
         return None
     raw = config.HTTP_PROXY.strip()
     if "://" not in raw:
         raw = "http://" + raw
+    scheme = raw.split("://", 1)[0].lower()
+    if scheme == "https":
+        raise SteamConnectionError(
+            "HTTPS proxy URLs are not supported for Steam transport; "
+            "use an http:// CONNECT proxy or socks5(h)://"
+        )
+    if scheme not in SUPPORTED_PROXY_SCHEMES:
+        raise SteamConnectionError(f"Unsupported Steam proxy scheme: {scheme!r}")
+    return raw
+
+
+def _configured_proxy() -> _Proxy | None:
+    raw = _proxy_url()
+    if raw is None:
+        return None
     parsed = urlparse(raw)
     scheme = parsed.scheme.lower()
-    if scheme not in {"http", "https", "socks5", "socks5h", "socks4", "socks4a"}:
-        raise SteamConnectionError(f"Unsupported Steam proxy scheme: {scheme!r}")
     if not parsed.hostname:
         raise SteamConnectionError("Steam proxy URL has no hostname")
     return _Proxy(
@@ -107,16 +123,35 @@ def _configured_proxy() -> _Proxy | None:
 
 
 def requests_proxies() -> dict[str, str | None]:
-    """Proxy mapping for all HTTP(S) requests, including the CM list.
+    """Proxy mapping suitable for merging into a requests.Session.
 
-    Explicit ``None`` values are intentional: they override any inherited
-    environment proxy when USE_PROXY is false, keeping the documented switch
-    authoritative for both REST and WebSocket traffic.
+    The explicit ``all`` key blocks ambient ALL_PROXY inheritance for callers
+    that still merge environment settings; production requests use
+    ``create_http_session()`` with ``trust_env = False``.
     """
-    proxy = config.HTTP_PROXY.strip() if config.USE_PROXY and config.HTTP_PROXY else None
-    if proxy and "://" not in proxy:
-        proxy = "http://" + proxy
-    return {"http": proxy, "https": proxy}
+    proxy = _proxy_url()
+    return {"http": proxy, "https": proxy, "all": proxy}
+
+
+def create_http_session() -> requests.Session:
+    """Create a requests session that ignores all ambient proxy variables."""
+    proxy = _proxy_url()
+    session = requests.Session()
+    session.trust_env = False
+    if proxy:
+        session.proxies.update({"http": proxy, "https": proxy})
+    ca_bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get(
+        "CURL_CA_BUNDLE"
+    )
+    if ca_bundle:
+        session.verify = ca_bundle
+    return session
+
+
+def http_get(url: str, *, params=None, timeout=None):
+    """GET through a fresh trust_env=False session and close it afterwards."""
+    with create_http_session() as session:
+        return session.get(url, params=params, timeout=timeout)
 
 
 def _number(value: object) -> float:
@@ -133,11 +168,10 @@ def fetch_cm_nodes(timeout: float | None = None) -> list[CMNode]:
     """Fetch WebSocket CM endpoints via ``GetCMListForConnect``."""
     timeout = config.STEAM_NODE_CONNECT_TIMEOUT_SECONDS if timeout is None else timeout
     try:
-        response = requests.get(
+        response = http_get(
             CM_LIST_URL,
             params={"cmtype": "websockets", "cellid": 0, "format": "json"},
             timeout=timeout,
-            proxies=requests_proxies(),
         )
         response.raise_for_status()
         payload = response.json()
@@ -207,6 +241,55 @@ class CMNodeDirectory:
         self._fetched_at = now
         return self._nodes
 
+    @staticmethod
+    def _diversify(eligible: list[CMNode], max_nodes: int) -> list[CMNode]:
+        selected = list(eligible[:max_nodes])
+        if not selected:
+            return selected
+        selected_endpoints = {node.endpoint for node in selected}
+        used_hosts = {selected[0].host}
+        # Replace same-host duplicates when another unused host is available.
+        for index in range(1, len(selected)):
+            node = selected[index]
+            if node.host in used_hosts:
+                replacement = next(
+                    (
+                        candidate
+                        for candidate in eligible
+                        if candidate.endpoint not in selected_endpoints
+                        and candidate.host not in used_hosts
+                    ),
+                    None,
+                )
+                if replacement is not None:
+                    selected_endpoints.remove(node.endpoint)
+                    selected[index] = replacement
+                    selected_endpoints.add(replacement.endpoint)
+                    used_hosts.add(replacement.host)
+                    continue
+            used_hosts.add(node.host)
+        # A working 443 endpoint is often reachable when alternate CM ports
+        # are filtered.  Keep load ordering, but make room for one when present.
+        if max_nodes >= 3 and not any(node.port == 443 for node in selected):
+            alternatives = [
+                candidate
+                for candidate in eligible
+                if candidate.endpoint not in selected_endpoints
+                and candidate.port == 443
+            ]
+            if alternatives:
+                reserved_hosts = {node.host for node in selected[:-1]}
+                replacement = next(
+                    (
+                        candidate
+                        for candidate in alternatives
+                        if candidate.host not in reserved_hosts
+                    ),
+                    alternatives[0],
+                )
+                selected[-1] = replacement
+        return sorted(selected, key=CMNode.sort_key)
+
     def candidates(
         self, limit: int | None = None, *, force_refresh: bool = False
     ) -> list[CMNode]:
@@ -237,7 +320,7 @@ class CMNodeDirectory:
         max_nodes = (
             config.STEAM_MAX_CM_NODES_PER_ROUND if limit is None else int(limit)
         )
-        return eligible[: max(0, max_nodes)]
+        return self._diversify(eligible, max(0, max_nodes))
 
     def mark_failure(self, node: CMNode) -> None:
         self._failures[node.endpoint] = (
@@ -278,6 +361,7 @@ def _open_proxy_socket(proxy: _Proxy, host: str, port: int, timeout: float):
         proxy_type = (
             socks.SOCKS5 if proxy.scheme in {"socks5", "socks5h"} else socks.SOCKS4
         )
+        remote_dns = proxy.scheme in {"socks5h", "socks4a"}
         return socks.create_connection(
             (host, port),
             timeout=timeout,
@@ -286,14 +370,11 @@ def _open_proxy_socket(proxy: _Proxy, host: str, port: int, timeout: float):
             proxy_port=proxy.port,
             proxy_username=proxy.username,
             proxy_password=proxy.password,
-            rdns=True,
+            proxy_rdns=remote_dns,
         )
 
     raw = gsocket.create_connection((proxy.host, proxy.port), timeout=timeout)
     try:
-        if proxy.scheme == "https":
-            proxy_tls = ssl.create_default_context(cafile=certifi.where())
-            raw = proxy_tls.wrap_socket(raw, server_hostname=proxy.host)
         authority = f"{host}:{port}"
         lines = [f"CONNECT {authority} HTTP/1.1", f"Host: {authority}"]
         if proxy.username is not None:
@@ -330,6 +411,11 @@ class SteamWebSocketConnection(WebSocketConnection):
         max_message_bytes: int | None = None,
     ):
         super().__init__()
+        ca_bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get(
+            "CURL_CA_BUNDLE"
+        )
+        if ca_bundle:
+            self.ssl_ctx = ssl.create_default_context(cafile=ca_bundle)
         self.connect_timeout = (
             config.STEAM_NODE_CONNECT_TIMEOUT_SECONDS
             if connect_timeout is None
@@ -453,21 +539,42 @@ class SteamWebSocketConnection(WebSocketConnection):
             return
         self._closing = True
         self._handshake_ok = False
-        if self.ws.state == ConnectionState.OPEN and self.socket is not None:
-            self.event_wsdisconnected.clear()
-            try:
-                with self._send_lock:
-                    self.socket.sendall(
-                        self.ws.send(wsevents.CloseConnection(code=1000, reason=""))
-                    )
-                try:
-                    self.socket.shutdown(gsocket.SHUT_WR)
-                except OSError:
-                    pass
-            except Exception:
-                logger.debug("Steam WebSocket close frame failed", exc_info=True)
-            self.event_wsdisconnected.wait(timeout=self.disconnect_timeout)
-        self._force_close()
+        try:
+            # One deadline covers lock acquisition, sending the close frame,
+            # shutdown, and waiting for the peer's close response.
+            with gevent.Timeout(self.disconnect_timeout):
+                if self.ws.state == ConnectionState.OPEN and self.socket is not None:
+                    self.event_wsdisconnected.clear()
+                    try:
+                        with self._send_lock:
+                            sock = self.socket
+                            if sock is None:
+                                raise OSError("Steam WebSocket socket is closed")
+                            sock.sendall(
+                                self.ws.send(
+                                    wsevents.CloseConnection(code=1000, reason="")
+                                )
+                            )
+                        try:
+                            self.socket.shutdown(gsocket.SHUT_WR)
+                        except OSError:
+                            pass
+                    except gevent.Timeout:
+                        raise
+                    except Exception:
+                        logger.debug(
+                            "Steam WebSocket close frame failed", exc_info=True
+                        )
+                    self.event_wsdisconnected.wait()
+        except gevent.Timeout:
+            logger.debug(
+                "Steam WebSocket close exceeded %.3fs",
+                self.disconnect_timeout,
+            )
+        except Exception:
+            logger.debug("Steam WebSocket close failed", exc_info=True)
+        finally:
+            self._force_close()
 
     def _send_ws_event(self, event_obj) -> None:
         with self._send_lock:
@@ -678,6 +785,17 @@ def _connect_round(
             directory.mark_failure(node)
             logger.warning("Steam CM node %s failed: %s", node.endpoint, exc)
             if client is not None:
+                remaining = max(0.05, deadline - time.monotonic())
+                connection = getattr(client, "connection", None)
+                if connection is not None and hasattr(
+                    connection, "disconnect_timeout"
+                ):
+                    try:
+                        connection.disconnect_timeout = min(
+                            float(connection.disconnect_timeout), remaining
+                        )
+                    except (TypeError, ValueError):
+                        pass
                 try:
                     client.disconnect()
                 except BaseException as close_exc:

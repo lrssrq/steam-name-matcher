@@ -4,7 +4,7 @@ import logging
 from steam_client import (
     SteamConnectionError,
     create_client as connect_steam_client,
-    requests_proxies,
+    http_get,
 )
 
 logger = logging.getLogger(__name__)
@@ -104,11 +104,9 @@ def get_app_list():
             params["key"] = config.STEAM_API_KEY
 
         try:
-            resp = requests.get(
-                url, params=params, timeout=30, proxies=requests_proxies()
-            )
+            resp = http_get(url, params=params, timeout=30)
             resp.raise_for_status()
-        except requests.RequestException as exc:
+        except (requests.RequestException, SteamConnectionError) as exc:
             raise SteamRequestError("Steam app-list request failed") from exc
         try:
             payload = resp.json()

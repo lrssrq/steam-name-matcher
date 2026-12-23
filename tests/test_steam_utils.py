@@ -105,11 +105,11 @@ def test_app_list_paginates_with_strict_forward_cursor(monkeypatch):
     ]
     cursors = []
 
-    def fake_get(url, params, timeout, proxies):
+    def fake_get(url, *, params, timeout):
         cursors.append(params["last_appid"])
         return FakeListResponse(pages.pop(0))
 
-    monkeypatch.setattr(steam_utils.requests, "get", fake_get)
+    monkeypatch.setattr(steam_utils, "http_get", fake_get)
 
     assert steam_utils.get_app_list() == [10, 20, 30]
     assert cursors == [0, 20]
@@ -134,11 +134,11 @@ def test_app_list_rejects_non_advancing_or_repeated_cursor(monkeypatch):
     ]
     calls = {"count": 0}
 
-    def fake_get(url, params, timeout, proxies):
+    def fake_get(url, *, params, timeout):
         calls["count"] += 1
         return FakeListResponse(pages.pop(0))
 
-    monkeypatch.setattr(steam_utils.requests, "get", fake_get)
+    monkeypatch.setattr(steam_utils, "http_get", fake_get)
 
     with pytest.raises(steam_utils.SteamRequestError, match="cursor did not advance"):
         steam_utils.get_app_list()
@@ -160,9 +160,9 @@ def test_app_list_rejects_empty_response_page_instead_of_returning_partial_list(
     ]
 
     monkeypatch.setattr(
-        steam_utils.requests,
-        "get",
-        lambda url, params, timeout, proxies: FakeListResponse(pages.pop(0)),
+        steam_utils,
+        "http_get",
+        lambda url, *, params, timeout: FakeListResponse(pages.pop(0)),
     )
 
     with pytest.raises(steam_utils.SteamRequestError, match="missing the apps list"):
@@ -189,11 +189,11 @@ def test_app_list_rejects_repeated_page_even_if_cursor_increases(monkeypatch):
     ]
     calls = {"count": 0}
 
-    def fake_get(url, params, timeout, proxies):
+    def fake_get(url, *, params, timeout):
         calls["count"] += 1
         return FakeListResponse(pages.pop(0))
 
-    monkeypatch.setattr(steam_utils.requests, "get", fake_get)
+    monkeypatch.setattr(steam_utils, "http_get", fake_get)
 
     with pytest.raises(steam_utils.SteamRequestError, match="repeated page"):
         steam_utils.get_app_list()

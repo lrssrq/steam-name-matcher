@@ -269,7 +269,8 @@ docker compose logs -f --tail=100 worker
 - **只更新网页**：`docker compose up -d --no-deps --build web`，不要重启 worker。
 - 不要把 worker 扩容到多副本，也不要绕过 Compose 另起 `init_db.py`。
 - worker 的 Steam CM 传输仅使用 WebSocket。直连无法匿名登录时，确认
-  `USE_PROXY=true` 且 `HTTP_PROXY` 是可用的 HTTP(S) 或 SOCKS5 URL；修改 `.env` 后
+  `USE_PROXY=true` 且 `HTTP_PROXY` 是可用的 `http://` CONNECT 代理或
+  `socks5://`/`socks5h://` URL（`https://` 代理 URL 会明确报错）；修改 `.env` 后
   需重建 worker。不要把旧的匿名 TCP 登录当作回退方案。
 
 如果新版本改变了数据库格式且不提供迁移，worker 会用明确的格式错误退出，不会
@@ -289,7 +290,7 @@ docker compose logs -f --tail=100 worker
 | 现象 | 检查 | 处理 |
 |---|---|---|
 | worker 退出码 2，日志 `Unsupported catalog database format` | 挂载卷/路径；`PRAGMA application_id` 与 `state.database_format`；`schema_version` | 不要删除或编辑旧文件。当前版本不迁移旧库；保留旧卷留档，改用新的空卷；`/ready` 的 `unsupported_format` 同样表示数据库不是当前格式 |
-| worker 反复提示 PICS 无响应或 `Steam anonymous login failed` | 日志中是否有 `Connected ... via WebSocket`；`USE_PROXY`、`HTTP_PROXY` 与出口网络；`STEAM_LOGIN_TIMEOUT_SECONDS` | 当前只支持 WebSocket 匿名登录。确认节点获取、TLS 与匿名登录；需要时配置 HTTP(S)/SOCKS5 代理并重建 worker，不要回退到 TCP |
+| worker 反复提示 PICS 无响应或 `Steam anonymous login failed` | 日志中是否有 `Connected ... via WebSocket`；`USE_PROXY`、`HTTP_PROXY` 与出口网络；`STEAM_LOGIN_TIMEOUT_SECONDS` | 当前只支持 WebSocket 匿名登录。确认节点获取、TLS 与匿名登录；需要时配置 `http://` CONNECT 代理或 `socks5://`/`socks5h://` 代理并重建 worker，不要回退到 TCP |
 | `/ready` 503 `not_ready` / 原因 `initializing` | worker 日志、`init_status`、`last_init_error`、`last_reconcile_error` | 检查 Steam 连通性、磁盘、权限；让 worker 自动续跑；不要手工伪造 `service_ready=1` |
 | `/ready` 503 `reason=catalog_empty` 或 `fts_empty` | `apps` 与 `apps_fts` 行数、worker 初始化日志、磁盘 | 等待/修复初始化与 FTS；空目录或空 FTS 不得对外服务 |
 | `/ready` 503 `reason=unsupported_format` | 文件名/挂载卷是否旧开发版数据库 | 确认后使用当前格式新卷；不要尝试回填旧库 |
