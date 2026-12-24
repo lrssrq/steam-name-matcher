@@ -1,8 +1,9 @@
 # 运维手册：部署、备份、升级与故障排查
 
-适用版本：`v1.0.0-rc.20`（schema 5）。Compose 项目名
-`steam-name-matcher`，默认数据卷 `steam-name-matcher_catalog-data`，默认后端
-镜像 `steam-name-matcher-backend:local`，web 镜像 `steam-name-matcher-web:local`。
+适用版本：`v1.0.0-rc.21`（schema 5）。Compose 项目名
+`steam-name-matcher`，默认数据卷 `steam-name-matcher_catalog-data`；后端/web
+镜像默认从 GHCR 拉取 `ghcr.io/lrssrq/steam-name-matcher-backend:${IMAGE_TAG}`、
+`ghcr.io/lrssrq/steam-name-matcher-web:${IMAGE_TAG}`（默认 `latest`）。
 完整首次部署命令见[仓库根 README](../README.md#完整部署流程)。
 
 ## 1. 拓扑与健康
@@ -37,7 +38,7 @@
 3. 必填 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY`、
    `TURNSTILE_EXPECTED_HOSTNAME`、`SESSION_SECRET`、`INTERNAL_API_TOKEN`、
    `STEAM_API_KEY`。密钥不要出现在 commit、日志或聊天中。
-4. `docker compose config --quiet`、`docker compose build --pull`、
+4. `docker compose config --quiet`、`docker compose pull`、
    `docker compose up -d worker`；等待日志出现
    `Catalog base is search-ready`，然后 `docker compose up -d api web`。
 5. 确认 `curl -fsS http://127.0.0.1:3000/api/session` 返回配置正常，按 README
@@ -84,9 +85,9 @@ docker compose cp "worker:/data/backups/$BACKUP" "/srv/backups/$BACKUP"
 ```bash
 cd /srv/steam-name-matcher
 # 1) 先在线备份数据库与 /data/logs 诊断日志
-# 2) 拉取代码并重建
+# 2) 拉取代码与已发布镜像
 git pull --ff-only
-docker compose build --pull
+docker compose pull
 docker compose up -d
 docker compose ps
 docker compose logs -f --tail=100 worker
@@ -95,6 +96,11 @@ docker compose logs -f --tail=100 worker
 升级不会删除数据卷。若发布说明声明数据库格式已变化（例如 rc.15），按发布说明
 使用新空卷；worker 的格式错误是保护行为，不应手工修改 `application_id` 或
 `database_format`。
+
+镜像在 GitHub Actions 的 `Publish container images` 工作流中按版本标签 `v*`
+自动构建并推送 GHCR；`IMAGE_TAG` 可在 `.env` 中固定版本。服务器无法拉取时检查
+package 可见性（public 仓库可将 package 设为 Public）或 `docker login ghcr.io`
+的 `read:packages` 凭据。需要本地修改验证时直接 `docker compose build` 仍可用。
 
 ## 7. 故障排查
 

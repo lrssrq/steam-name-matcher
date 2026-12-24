@@ -21,8 +21,9 @@ def test_compose_has_exactly_web_api_worker_and_only_web_publishes_a_loopback_po
     assert compose["name"] == "steam-name-matcher"
     services = compose["services"]
     assert set(services) == {"web", "api", "worker"}
-    assert services["worker"]["image"] == "steam-name-matcher-backend:local"
-    assert services["web"]["image"] == "steam-name-matcher-web:local"
+    assert services["worker"]["image"] == "ghcr.io/lrssrq/steam-name-matcher-backend:${IMAGE_TAG:-latest}"
+    assert services["api"]["image"] == services["worker"]["image"]
+    assert services["web"]["image"] == "ghcr.io/lrssrq/steam-name-matcher-web:${IMAGE_TAG:-latest}"
 
     assert services["web"]["ports"] == ["127.0.0.1:${WEB_PORT:-3000}:3000"]
     assert "ports" not in services["api"]
@@ -135,6 +136,7 @@ def test_env_example_has_all_required_names_without_prefilled_secrets():
     assert values["MAX_LINES"] == "100"
     assert values["SEARCH_BATCH_SIZE"] == "25"
     assert values["USE_PROXY"] == "false"
+    assert values["IMAGE_TAG"] == "latest"
     for key in (
         "CATALOG_WRITE_BATCH_SIZE",
         "CATALOG_REFRESH_INTERVAL_SECONDS",
@@ -152,6 +154,23 @@ def test_env_example_has_all_required_names_without_prefilled_secrets():
     assert services["worker"]["environment"]["PICS_LOG_DIR"] == "${PICS_LOG_DIR:-/data/logs}"
     assert "CHUNK_SIZE" not in values
     assert "PENDING_PRODUCT_PARK_AFTER" not in values
+
+
+def test_ci_publishes_both_images_to_ghcr_on_version_tags_and_manual_dispatch():
+    workflow_path = ROOT / ".github" / "workflows" / "publish-images.yml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    # PyYAML treats "on" as a boolean key; accept the original YAML event name.
+    triggers = workflow.get("on") or workflow.get(True)
+    assert "v*" in triggers["push"]["tags"]
+    assert "workflow_dispatch" in triggers
+    assert workflow["permissions"]["packages"] == "write"
+    assert set(workflow["jobs"]) == {"backend", "web"}
+    sources = workflow_path.read_text(encoding="utf-8")
+    assert "ghcr.io/lrssrq/steam-name-matcher-backend" in sources
+    assert "ghcr.io/lrssrq/steam-name-matcher-web" in sources
+    assert "docker/login-action@v3" in sources
+    assert "docker/build-push-action@v6" in sources
+    assert "secrets.GITHUB_TOKEN" in sources
 
 
 def test_online_backup_is_consistent_does_not_overwrite_and_reports_counts(catalog, tmp_path):

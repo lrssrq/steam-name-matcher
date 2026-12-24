@@ -1,13 +1,13 @@
 # 验证记录
 
-验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.20`（schema 5，两阶段目录）。
+验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.21`（schema 5，两阶段目录）。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 150 passed |
+| 后端 `pytest` | 151 passed |
 | 后端与测试 `pyflakes` | 通过 |
 | 前端 `npm test`（Vitest + Testing Library） | 49 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -66,7 +66,7 @@
   Ping/Pong、超时、代理（socks5/socks5h、ALL_PROXY 隔离、HTTPS 代理拒绝）。
 - 保留的 `test_matching.py`、`test_api.py`、`test_contract.py`、
   `test_deploy_config.py`、`test_backup_concurrent_publish.py` 覆盖匹配语义、API
-  契约、部署静态检查和在线备份。
+  契约、部署静态检查、GHCR 发布工作流触发/权限/镜像名、Compose 镜像变量和在线备份。
 - 前端 `game-matcher.test.tsx` 与 `api-routes.test.ts`：PICS 补全中显示
   “正在准备本地化名字/可先搜索英文名或商店默认名称”提示与进度；`/api/catalog-status`
   代理只暴露安全计数，未就绪时隐藏提示。
@@ -97,3 +97,6 @@
   补全批次前记录，补全完成后再追平基线以来的所有变更。
 - rc.20 起前端在后台补全未完成时显示本地化名字准备提示；同一 `/ready` 响应提供
   `pics` 进度计数，基础目录/FTS 完成后 API 即可按英文或商店默认名搜索。
+- rc.21 起 `v*` 标签或手动触发 GitHub Actions，自动构建并发布后端/web 镜像到
+  GHCR；服务器部署使用 `docker compose pull`，仍保留 `docker compose build` 本地
+  备用路径。真实 GitHub Actions 运行需要在远端推送后观察。

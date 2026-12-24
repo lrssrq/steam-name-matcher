@@ -49,7 +49,7 @@ x-python-environment: &python-environment
 x-python-service: &python-service
   build:
     context: ./backend
-  image: steam-name-matcher-backend:local
+  image: ghcr.io/lrssrq/steam-name-matcher-backend:${IMAGE_TAG:-latest}
   restart: unless-stopped
   volumes:
     - catalog-data:/data
@@ -107,7 +107,7 @@ services:
   web:
     build:
       context: ./frontend
-    image: steam-name-matcher-web:local
+    image: ghcr.io/lrssrq/steam-name-matcher-web:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       BACKEND_URL: http://api:5000
