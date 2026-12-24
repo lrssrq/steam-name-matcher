@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: steam-name-matcher API
-  version: 1.0.0-rc.17
+  version: 1.0.0-rc.18
   description: |
     统一的接口契约：浏览器只调用 Next.js 的公开 `/api/*` 路由；Next.js 用
     `INTERNAL_API_TOKEN` 在 Compose 内网调用 Flask 的 `/search*`。Python 端口

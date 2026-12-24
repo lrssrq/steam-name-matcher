@@ -1,6 +1,7 @@
 """Two-phase catalog management: GetAppList base directory and PICS enrichment."""
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -71,13 +72,17 @@ def ensure_base_catalog(loader: Callable | None = None) -> dict:
     db.init_db()
     if db.readiness()[0]:
         return {"status": "ready", "reused": True, "total": db.count_apps()}
-    if (
-        db.get_state("catalog_status") == "ready"
-        and db.count_apps() > 0
-        and db.validate_fts()
-    ):
-        db.set_state("service_ready", "1")
-        return {"status": "ready", "reused": True, "total": db.count_apps()}
+    if db.get_state("catalog_status") == "ready" and db.count_apps() > 0:
+        repaired_fts = db.ensure_fts()
+        if db.validate_fts():
+            db.set_state("service_ready", "1")
+            if db.readiness()[0]:
+                return {
+                    "status": "ready",
+                    "reused": True,
+                    "fts_rebuilt": repaired_fts,
+                    "total": db.count_apps(),
+                }
     return bootstrap_base_catalog(loader)
 
 
@@ -115,6 +120,12 @@ def bootstrap_base_catalog(loader: Callable | None = None) -> dict:
             "pics_next_allowed_at": "0",
             "reconcile_cursor": "0",
             "reconcile_completed_at": "0",
+            "change_number": "",
+            "sync_target_change_number": "",
+            "sync_window_app_ids": "[]",
+            "sync_window_started_at": "",
+            "last_sync_result": "",
+            "last_sync_error": "",
         }
     )
     logger.info("Catalog base ready: %d apps from GetAppList", len(entries))
@@ -325,6 +336,37 @@ def enrich_pics_batch(
     }
 
 
+def _load_sync_window() -> tuple[int, list[int]] | None:
+    raw_target = db.get_state("sync_target_change_number") or ""
+    raw_ids = db.get_state("sync_window_app_ids") or ""
+    if not raw_target or not raw_ids:
+        return None
+    try:
+        target = int(raw_target)
+        ids = [int(app_id) for app_id in json.loads(raw_ids)]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        logger.warning("Discarding malformed persisted incremental sync window")
+        return None
+    unique_ids = list(dict.fromkeys(ids))
+    if not unique_ids:
+        return None
+    return target, unique_ids
+
+
+def _finish_sync_window(target: int) -> None:
+    db.set_states(
+        {
+            "change_number": str(target),
+            "sync_target_change_number": "",
+            "sync_window_app_ids": "[]",
+            "sync_window_started_at": "",
+            "last_sync_success_at": _now_iso(),
+            "last_sync_result": "updated",
+            "last_sync_error": "",
+        }
+    )
+
+
 def sync_changes_step(
     client,
     product_loader: Callable | None = None,
@@ -337,36 +379,45 @@ def sync_changes_step(
     if guard.needs_probe():
         return probe_pics(client, product_loader, guard)
     current = ensure_change_baseline(client)
-    changes = steam_pics.get_changes_since(current, client=client)
-    target = int(changes.get("current_change_number", current))
-    if changes.get("force_full_update") or changes.get("force_full_app_update"):
-        refresh_base_catalog(app_list_loader)
-        db.set_state("reconcile_cursor", "0")
-        db.set_state("reconcile_completed_at", "0")
-        logger.info("Forced catalog refresh requested by Steam at change %d", target)
-        return {"status": "force_refresh", "change_number": target}
-    apps = list(dict.fromkeys(int(app_id) for app_id in changes.get("apps", [])))
-    if not apps:
+    window = _load_sync_window()
+    if window is None:
+        changes = steam_pics.get_changes_since(current, client=client)
+        target = int(changes.get("current_change_number", current))
+        if changes.get("force_full_update") or changes.get("force_full_app_update"):
+            refresh_base_catalog(app_list_loader)
+            db.set_state("reconcile_cursor", "0")
+            db.set_state("reconcile_completed_at", "0")
+            _finish_sync_window(target)
+            logger.info("Forced catalog refresh requested by Steam at change %d", target)
+            return {"status": "force_refresh", "change_number": target}
+        apps = list(dict.fromkeys(int(app_id) for app_id in changes.get("apps", [])))
+        if not apps:
+            _finish_sync_window(target)
+            return {"status": "up_to_date", "change_number": target}
+        # A Steam change window is fixed once captured.  The target number can
+        # keep moving while batches are processed; every AppID from this
+        # window must be handled before the global cursor may advance.
         db.set_states(
             {
-                "change_number": str(target),
-                "last_sync_success_at": _now_iso(),
-                "last_sync_result": "updated",
+                "sync_target_change_number": str(target),
+                "sync_window_app_ids": json.dumps(apps, separators=(",", ":")),
+                "sync_window_started_at": _now_iso(),
+                "last_sync_result": "running",
                 "last_sync_error": "",
             }
         )
-        return {"status": "up_to_date", "change_number": target}
+        logger.info(
+            "Incremental sync window started target=%d apps=%d from=%d",
+            target,
+            len(apps),
+            current,
+        )
+    else:
+        target, apps = window
 
     pending = db.get_apps_pending_change_sync(apps, target, config.PRODUCT_INFO_BATCH_SIZE)
     if not pending:
-        db.set_states(
-            {
-                "change_number": str(target),
-                "last_sync_success_at": _now_iso(),
-                "last_sync_result": "updated",
-                "last_sync_error": "",
-            }
-        )
+        _finish_sync_window(target)
         return {"status": "updated", "change_number": target, "processed": 0}
 
     batch, waited = _fetch_batch(pending, client, product_loader, guard)
@@ -384,7 +435,7 @@ def sync_changes_step(
             "status": decision["action"],
             "level": decision["level"],
             "cooldown_seconds": decision.get("cooldown_seconds", 0),
-            "change_number": current,
+            "change_number": int(db.get_state("change_number") or current),
         }
     updates = _updates_for_batch(
         pending,
@@ -394,11 +445,14 @@ def sync_changes_step(
         change_number=target,
     )
     db.commit_pics_results(updates)
+    pending_after = db.get_apps_pending_change_sync(apps, target, len(apps))
+    if not pending_after:
+        _finish_sync_window(target)
     return {
         "status": "updated",
         "level": decision["level"],
         "processed": len(updates),
-        "remaining": max(0, len(pending) - len(updates)),
+        "remaining": len(pending_after),
         "change_number": target,
     }
 

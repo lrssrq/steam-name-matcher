@@ -394,6 +394,9 @@ def commit_pics_results(results: Iterable[dict], now: int | None = None) -> int:
                     "VALUES (?, '', '', '', ?, ?)",
                     (app_id, status, now),
                 )
+                # Every apps row must have an FTS row, including incremental
+                # changes that are currently retry/unavailable with no name.
+                _update_fts_row_in_conn(conn, app_id, "", [])
                 store_name = ""
             else:
                 store_name = str(existing["store_name"] or "").strip()

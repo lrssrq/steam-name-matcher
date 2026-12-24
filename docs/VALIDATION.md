@@ -1,13 +1,13 @@
 # 验证记录
 
-验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.17`（schema 5，两阶段目录）。
+验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.18`（schema 5，两阶段目录）。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 145 passed |
+| 后端 `pytest` | 147 passed |
 | 后端与测试 `pyflakes` | 通过 |
 | 前端 `npm test`（Vitest + Testing Library） | 46 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -51,6 +51,9 @@
 - `test_pics_scheduler.py`：恢复探测优先级、增量优先于补偿与补全、一次 tick 最多
   提交一个产品批次、冷却期间不发起产品查询且搜索保持 ready。
 - `test_pics_recovery.py`：上述 280,000 应用局部失败、断点、冷却重启和自动恢复。
+- `test_incremental_sync.py`：Steam 变更号持续前进时固定当前增量窗口、每个 AppID
+  完成后才推进基线；增量新应用即使暂时 `unavailable`/`retry` 也保持 FTS 行计数
+  一致，且 FTS 可修复时不重建基础目录、不丢失 PICS 状态。
 - `test_readiness.py`：基础目录/搜索就绪与 PICS 补全/冷却解耦、空目录/FTS 缺失
   fail-closed、`python -m pics_status` 部分进度和冷却输出。
 - `test_db.py`：schema 5、新表/索引、格式拒绝且不改旧文件、名称优先级、FTS 重建、
