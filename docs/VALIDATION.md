@@ -1,6 +1,6 @@
 # 验证记录
 
-验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.21`（schema 5，两阶段目录）。
+验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.22`（schema 5，两阶段目录）。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
@@ -98,6 +98,8 @@
   补全批次前记录，补全完成后再追平基线以来的所有变更。
 - rc.20 起前端在后台补全未完成时显示本地化名字准备提示；同一 `/ready` 响应提供
   `pics` 进度计数，基础目录/FTS 完成后 API 即可按英文或商店默认名搜索。
-- rc.21 起 `v*` 标签或手动触发 GitHub Actions，自动构建并发布后端/web 镜像到
-  GHCR；服务器部署使用 `docker compose pull`，仍保留 `docker compose build` 本地
-  备用路径。rc.21 已实际触发远端流水线并验证两个镜像标签可匿名拉取。
+- rc.21 起 GitHub Actions 自动构建并发布后端/web 镜像到 GHCR；服务器部署使用
+  `docker compose pull`，仍保留 `docker compose build` 本地备用路径，并已实际验证
+  两个镜像标签可匿名拉取。
+- rc.22 起改为发布 GitHub Release 触发镜像构建；每个 Release 只给两个镜像增加
+  一个版本标签并移动 `latest`，不再追加 `sha-...` 标签。

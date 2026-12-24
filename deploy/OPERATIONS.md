@@ -1,6 +1,6 @@
 # 运维手册：部署、备份、升级与故障排查
 
-适用版本：`v1.0.0-rc.21`（schema 5）。Compose 项目名
+适用版本：`v1.0.0-rc.22`（schema 5）。Compose 项目名
 `steam-name-matcher`，默认数据卷 `steam-name-matcher_catalog-data`；后端/web
 镜像默认从 GHCR 拉取 `ghcr.io/lrssrq/steam-name-matcher-backend:${IMAGE_TAG}`、
 `ghcr.io/lrssrq/steam-name-matcher-web:${IMAGE_TAG}`（默认 `latest`）。
@@ -97,8 +97,9 @@ docker compose logs -f --tail=100 worker
 使用新空卷；worker 的格式错误是保护行为，不应手工修改 `application_id` 或
 `database_format`。
 
-镜像在 GitHub Actions 的 `Publish container images` 工作流中按版本标签 `v*`
-自动构建并推送 GHCR；`IMAGE_TAG` 可在 `.env` 中固定版本。服务器无法拉取时检查
+镜像在 GitHub Actions 的 `Publish container images` 工作流中由 GitHub Release
+发布事件自动构建并推送 GHCR（每个 Release 一个版本标签并移动 `latest`）；
+`IMAGE_TAG` 可在 `.env` 中固定版本。服务器无法拉取时检查
 package 可见性（public 仓库可将 package 设为 Public）或 `docker login ghcr.io`
 的 `read:packages` 凭据。需要本地修改验证时直接 `docker compose build` 仍可用。
 

@@ -1,6 +1,6 @@
 # steam-name-matcher
 
-> 当前版本：**v1.0.0-rc.21**（两阶段目录架构，schema 5；只使用全新卷）。
+> 当前版本：**v1.0.0-rc.22**（两阶段目录架构，schema 5；只使用全新卷）。
 
 Steam 名称匹配工具：粘贴每行一个游戏名，自动或手动选择 Steam 游戏，并生成
 `[url=...]游戏名[/url]` BBCode。
@@ -147,13 +147,15 @@ docker compose up -d worker
 docker compose logs -f --tail=100 worker
 ```
 
-镜像由 GitHub Actions 在版本标签 `v*` 推送时自动构建并发布到 GHCR：
+镜像由 GitHub Actions 在 **GitHub Release 发布时**自动构建并发布到 GHCR：
 
 - `ghcr.io/lrssrq/steam-name-matcher-backend`
 - `ghcr.io/lrssrq/steam-name-matcher-web`
 
-`IMAGE_TAG` 默认 `latest`；也可在 `.env` 固定版本，例如
-`IMAGE_TAG=v1.0.0-rc.21`。首次发布后如服务器 `docker compose pull` 报 GHCR
+每次 Release 给两个镜像各更新一个固定版本标签（Release 的 `tag_name`）并移动
+`latest`；不再为每个提交追加 `sha-...` 临时标签。`IMAGE_TAG` 默认 `latest`；
+也可在 `.env` 固定版本，例如 `IMAGE_TAG=v1.0.0-rc.22`。首次发布后如服务器
+`docker compose pull` 报 GHCR
 未授权：仓库为公开仓库时，把对应 package 可见性改为 Public；或使用具有
 `read:packages` 的 GitHub PAT 执行 `docker login ghcr.io`。修改本地代码时仍可
 `docker compose build --pull` 在服务器本地构建同名镜像。

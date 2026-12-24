@@ -156,12 +156,12 @@ def test_env_example_has_all_required_names_without_prefilled_secrets():
     assert "PENDING_PRODUCT_PARK_AFTER" not in values
 
 
-def test_ci_publishes_both_images_to_ghcr_on_version_tags_and_manual_dispatch():
+def test_ci_publishes_both_images_to_ghcr_on_release_and_manual_dispatch():
     workflow_path = ROOT / ".github" / "workflows" / "publish-images.yml"
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     # PyYAML treats "on" as a boolean key; accept the original YAML event name.
     triggers = workflow.get("on") or workflow.get(True)
-    assert "v*" in triggers["push"]["tags"]
+    assert "published" in triggers["release"]["types"]
     assert "workflow_dispatch" in triggers
     assert workflow["permissions"]["packages"] == "write"
     assert set(workflow["jobs"]) == {"backend", "web"}
@@ -171,6 +171,8 @@ def test_ci_publishes_both_images_to_ghcr_on_version_tags_and_manual_dispatch():
     assert "docker/login-action@v3" in sources
     assert "docker/build-push-action@v6" in sources
     assert "secrets.GITHUB_TOKEN" in sources
+    assert "type=sha" not in sources
+    assert "github.event.release.tag_name" in sources
 
 
 def test_online_backup_is_consistent_does_not_overwrite_and_reports_counts(catalog, tmp_path):
