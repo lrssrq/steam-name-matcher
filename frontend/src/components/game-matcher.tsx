@@ -605,198 +605,229 @@ export default function GameMatcher() {
     runtimeConfig !== null && !runtimeConfig.configured;
 
   return (
-    <div className="max-w-2xl mx-auto w-full space-y-6 px-4 pb-12">
-      <header className="text-center pt-8 pb-2">
-        <h1 className="text-2xl font-bold text-steam-text tracking-tight">
+    <div
+      data-testid="matcher-layout"
+      className="mx-auto flex h-full min-h-0 w-full max-w-[1500px] flex-col gap-2.5 px-3 py-2.5 sm:px-4"
+    >
+      <header className="flex shrink-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+        <h1 className="text-xl font-bold text-steam-text tracking-tight">
           Steam Name Matcher
         </h1>
-        <p className="mt-1 text-sm text-steam-text-muted">
+        <p className="text-xs text-steam-text-muted">
           每行粘贴一个游戏名；支持去价格、批量搜索、逐行手选，并生成 Steam
           BBCode 链接。
         </p>
       </header>
 
-      {configUnavailable && (
-        <div
-          role="alert"
-          className="rounded-lg border border-steam-error/30 bg-steam-error/10 px-4 py-3 text-sm text-steam-error"
+      <div
+        data-testid="matcher-columns"
+        className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)] lg:overflow-hidden"
+      >
+        <section
+          aria-label="输入与搜索"
+          className="flex min-h-[15rem] flex-col gap-2 overflow-y-auto rounded-lg border border-white/5 bg-steam-surface/25 p-3 lg:min-h-0"
         >
-          搜索服务配置不完整，暂时不可用。请联系站点管理员检查人机验证、会话和内部
-          API 配置。
-        </div>
-      )}
-
-      {picsProgress?.available &&
-        !picsProgress.enrichmentComplete &&
-        picsProgress.pending > 0 && (
-          <div
-            role="status"
-            data-testid="pics-progress-hint"
-            className="rounded-lg border border-steam-accent/30 bg-steam-accent/10 px-4 py-3 text-sm text-steam-text-muted"
-          >
-            <span className="font-medium text-steam-text">
-              正在准备本地化名字。
-            </span>{" "}
-            当前可以先搜索英文名或商店默认名称，本地化别名会在后台逐步补齐。
-            <span className="mt-1 block text-xs text-steam-text-muted/80">
-              已处理{" "}
-              {picsProgress.complete + picsProgress.unavailable} /{" "}
-              {picsProgress.total} 个应用
-            </span>
-          </div>
-        )}
-
-      {globalError && (
-        <div
-          role="alert"
-          className="rounded-lg border border-steam-error/30 bg-steam-error/10 px-4 py-3 text-sm text-steam-error"
-        >
-          {globalError}
-        </div>
-      )}
-
-      {validationError && (
-        <div
-          role="alert"
-          className="rounded-lg border border-steam-warning/30 bg-steam-warning/10 px-4 py-3 text-sm text-steam-warning"
-        >
-          {validationError}
-        </div>
-      )}
-
-      <div>
-        <textarea
-          aria-label="游戏名称，每行一个"
-          value={rawText}
-          onChange={handleTextChange}
-          placeholder={"Counter-Strike 2\nPortal 2\nPortal 2 15r\n..."}
-          rows={7}
-          spellCheck={false}
-          className="w-full bg-steam-surface border border-white/10 rounded-lg p-3
-                     text-steam-text placeholder:text-steam-text-muted/50
-                     focus:outline-none focus:ring-2 focus:ring-steam-accent/50 focus:border-steam-accent/30
-                     resize-y text-sm leading-relaxed transition-shadow"
-        />
-        <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs text-steam-text-muted">
-              {lines.length > 0
-                ? `检测到 ${lines.length} 行`
-                : "请在上方输入游戏名称"}
-            </span>
-            <label className="flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={stripPrices}
-                onChange={(event) =>
-                  handleToggleStripPrices(event.target.checked)
-                }
-                className="w-3.5 h-3.5 rounded border-steam-text-muted/40
-                           bg-steam-bg accent-steam-accent cursor-pointer"
-              />
-              <span className="text-xs text-steam-text-muted hover:text-steam-text transition-colors">
-                去价格
+          <textarea
+            aria-label="游戏名称，每行一个"
+            value={rawText}
+            onChange={handleTextChange}
+            placeholder={"Counter-Strike 2\nPortal 2\nPortal 2 15r\n..."}
+            rows={7}
+            spellCheck={false}
+            className="min-h-[8rem] w-full flex-1 resize-none overflow-y-auto bg-steam-surface
+                       border border-white/10 rounded-lg p-3
+                       text-steam-text placeholder:text-steam-text-muted/50
+                       focus:outline-none focus:ring-2 focus:ring-steam-accent/50 focus:border-steam-accent/30
+                       text-sm leading-relaxed transition-shadow"
+          />
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs text-steam-text-muted">
+                {lines.length > 0
+                  ? `检测到 ${lines.length} 行`
+                  : "请在上方输入游戏名称"}
               </span>
-            </label>
-            {runtimeConfig && (
-              <span className="text-[11px] text-steam-text-muted/80">
-                最多 {runtimeConfig.limits.maxLines} 行 · 每行最多{" "}
-                {runtimeConfig.limits.maxLineLength} 字符
-              </span>
-            )}
+              <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={stripPrices}
+                  onChange={(event) =>
+                    handleToggleStripPrices(event.target.checked)
+                  }
+                  className="w-3.5 h-3.5 rounded border-steam-text-muted/40
+                             bg-steam-bg accent-steam-accent cursor-pointer"
+                />
+                <span className="text-xs text-steam-text-muted hover:text-steam-text transition-colors">
+                  去价格
+                </span>
+              </label>
+              {runtimeConfig && (
+                <span className="text-[11px] text-steam-text-muted/80">
+                  最多 {runtimeConfig.limits.maxLines} 行 · 每行最多{" "}
+                  {runtimeConfig.limits.maxLineLength} 字符
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleSearch}
+              disabled={
+                !runtimeConfig?.configured ||
+                lines.length === 0 ||
+                isSearching ||
+                Boolean(validationError)
+              }
+              className="px-4 py-1.5 text-sm rounded-md transition-colors
+                         bg-steam-accent/15 text-steam-accent border border-steam-accent/30
+                         hover:bg-steam-accent/25 hover:border-steam-accent/50
+                         disabled:opacity-30 disabled:cursor-not-allowed
+                         active:scale-[0.97]"
+            >
+              {isSearching ? "搜索中…" : "搜索"}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleSearch}
-            disabled={
-              !runtimeConfig?.configured ||
-              lines.length === 0 ||
-              isSearching ||
-              Boolean(validationError)
-            }
-            className="px-4 py-1.5 text-sm rounded-md transition-colors
-                       bg-steam-accent/15 text-steam-accent border border-steam-accent/30
-                       hover:bg-steam-accent/25 hover:border-steam-accent/50
-                       disabled:opacity-30 disabled:cursor-not-allowed
-                       active:scale-[0.97]"
-          >
-            {isSearching ? "搜索中…" : "搜索"}
-          </button>
-        </div>
-      </div>
 
-      {searchPending && !isVerified && runtimeConfig?.configured && (
-        <div className="bg-steam-surface/50 rounded-lg border border-steam-warning/20 p-4">
-          <p className="text-sm text-steam-text mb-2">
-            {verifying ? "正在验证…" : "请完成人机验证以启用搜索"}
-          </p>
-          {runtimeConfig.siteKey && (
-            <TurnstileWidget
-              siteKey={runtimeConfig.siteKey}
-              onVerify={handleVerify}
-              onError={(message) => setGlobalError(message)}
-            />
+          {configUnavailable && (
+            <div
+              role="alert"
+              className="shrink-0 rounded-md border border-steam-error/30 bg-steam-error/10 px-3 py-2 text-xs text-steam-error"
+            >
+              搜索服务配置不完整，暂时不可用。请联系站点管理员检查人机验证、会话和内部
+              API 配置。
+            </div>
           )}
-        </div>
-      )}
 
-      {hasResults && (
-        <section aria-labelledby="results-heading" className="space-y-2">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
+          {picsProgress?.available &&
+            !picsProgress.enrichmentComplete &&
+            picsProgress.pending > 0 && (
+              <div
+                role="status"
+                data-testid="pics-progress-hint"
+                className="shrink-0 rounded-md border border-steam-accent/30 bg-steam-accent/10 px-3 py-2 text-xs text-steam-text-muted"
+              >
+                <span className="font-medium text-steam-text">
+                  正在准备本地化名字。
+                </span>{" "}
+                当前可以先搜索英文名或商店默认名称，本地化别名会在后台逐步补齐。
+                <span className="mt-0.5 block text-[11px] text-steam-text-muted/80">
+                  已处理{" "}
+                  {picsProgress.complete + picsProgress.unavailable} /{" "}
+                  {picsProgress.total} 个应用
+                </span>
+              </div>
+            )}
+
+          {globalError && (
+            <div
+              role="alert"
+              className="shrink-0 rounded-md border border-steam-error/30 bg-steam-error/10 px-3 py-2 text-xs text-steam-error"
+            >
+              {globalError}
+            </div>
+          )}
+
+          {validationError && (
+            <div
+              role="alert"
+              className="shrink-0 rounded-md border border-steam-warning/30 bg-steam-warning/10 px-3 py-2 text-xs text-steam-warning"
+            >
+              {validationError}
+            </div>
+          )}
+
+          {searchPending && !isVerified && runtimeConfig?.configured && (
+            <div className="shrink-0 rounded-md border border-steam-warning/20 bg-steam-surface/50 p-3">
+              <p className="text-xs text-steam-text mb-2">
+                {verifying ? "正在验证…" : "请完成人机验证以启用搜索"}
+              </p>
+              {runtimeConfig.siteKey && (
+                <TurnstileWidget
+                  siteKey={runtimeConfig.siteKey}
+                  onVerify={handleVerify}
+                  onError={(message) => setGlobalError(message)}
+                />
+              )}
+            </div>
+          )}
+        </section>
+
+        <section
+          aria-labelledby="results-heading"
+          className="flex min-h-[15rem] max-h-[55dvh] flex-col gap-1.5 overflow-hidden rounded-lg border border-white/5 bg-steam-bg/20 p-2 lg:min-h-0 lg:max-h-none"
+        >
+          <div className="flex shrink-0 flex-wrap items-baseline justify-between gap-2 px-1">
             <h2
               id="results-heading"
               className="text-sm font-medium text-steam-text-muted uppercase tracking-wider"
             >
               结果
             </h2>
-            <span className="text-[11px] text-steam-text-muted/80">
-              共 {lines.length} 行 · 列表在窗口内滚动
-            </span>
+            {hasResults && (
+              <span className="text-[11px] text-steam-text-muted/80">
+                共 {lines.length} 行 · 列表在窗口内滚动
+              </span>
+            )}
           </div>
-          <div
-            role="region"
-            aria-label="匹配结果列表"
-            aria-describedby="result-state-help"
-            tabIndex={0}
-            data-testid="results-window"
-            className="max-h-[60vh] space-y-1 overflow-y-auto overscroll-contain rounded-lg border border-white/5 bg-steam-bg/35 p-1 pr-2 focus:outline-none focus:ring-2 focus:ring-steam-accent/40 lg:max-h-[36rem]"
-          >
-            {lines.map((line) => {
-              const state = lineStates.get(line.id);
-              return (
-                <GameResultCard
-                  key={line.id}
-                  line={line}
-                  state={state}
-                  display={getLineDisplay(
-                    line.id,
-                    state,
-                    manualSelections,
-                  )}
-                  onSelect={(appId) => handleSelect(line.id, appId)}
-                  onConfirm={() => handleConfirm(line.id)}
-                  onReset={() => handleResetSelection(line.id)}
-                  onRetry={() => handleRetry(line.id)}
-                />
-              );
-            })}
-          </div>
-          <p
-            id="result-state-help"
-            className="text-[11px] leading-5 text-steam-text-muted"
-          >
-            <span className="text-steam-success">精确</span>
-            ：原名或本地化名唯一命中。
-            <span className="text-steam-warning">待复查</span>
-            ：同名不同 AppID 会列出多个精确候选；没有精确命中时，短词或拼写变体
-            （例如输入 <code>Port</code>）会尝试模糊候选，可展开选择或确认当前。
-            <span className="text-steam-error">未匹配</span>
-            ：没有任何通过阈值的候选，通常是名称完全无关或输入过短。
-          </p>
-        </section>
-      )}
 
-      {hasResults && <BbcodeOutput value={bbcode} summary={summary} />}
+          {hasResults ? (
+            <>
+              <div
+                role="region"
+                aria-label="匹配结果列表"
+                aria-describedby="result-state-help"
+                tabIndex={0}
+                data-testid="results-window"
+                className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain rounded-lg border border-white/5 bg-steam-bg/35 p-1 pr-2 focus:outline-none focus:ring-2 focus:ring-steam-accent/40"
+              >
+                {lines.map((line) => {
+                  const state = lineStates.get(line.id);
+                  return (
+                    <GameResultCard
+                      key={line.id}
+                      line={line}
+                      state={state}
+                      display={getLineDisplay(
+                        line.id,
+                        state,
+                        manualSelections,
+                      )}
+                      onSelect={(appId) => handleSelect(line.id, appId)}
+                      onConfirm={() => handleConfirm(line.id)}
+                      onReset={() => handleResetSelection(line.id)}
+                      onRetry={() => handleRetry(line.id)}
+                    />
+                  );
+                })}
+              </div>
+              <p
+                id="result-state-help"
+                className="shrink-0 px-1 text-[11px] leading-4 text-steam-text-muted"
+              >
+                <span className="text-steam-success">精确</span>
+                ：原名或本地化名唯一命中。
+                <span className="text-steam-warning">待复查</span>
+                ：同名不同 AppID 会列出多个精确候选；没有精确命中时，短词或拼写变体
+                （例如输入 <code>Port</code>）会尝试模糊候选，可展开选择或确认当前。
+                <span className="text-steam-error">未匹配</span>
+                ：没有任何通过阈值的候选，通常是名称完全无关或输入过短。
+              </p>
+            </>
+          ) : (
+            <div className="flex min-h-[8rem] flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-white/10 px-4 text-center text-sm text-steam-text-muted">
+              <span>搜索结果会按输入顺序显示在这里。</span>
+              <span className="mt-1 text-xs">
+                待搜索、未匹配和请求失败的行不会生成 BBCode 链接。
+              </span>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {hasResults && (
+        <div className="shrink-0" data-testid="bbcode-panel">
+          <BbcodeOutput value={bbcode} summary={summary} />
+        </div>
+      )}
     </div>
   );
 }

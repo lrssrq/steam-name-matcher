@@ -359,7 +359,8 @@ describe("GameMatcher batch, manual selection and BBCode flow", () => {
     const resultsWindow = screen.getByRole("region", {
       name: "匹配结果列表",
     });
-    expect(resultsWindow).toHaveClass("overflow-y-auto", "max-h-[60vh]");
+    expect(resultsWindow).toHaveClass("overflow-y-auto", "flex-1", "min-h-0");
+    expect(resultsWindow).not.toHaveClass("max-h-[60vh]");
     expect(resultsWindow).toHaveAttribute("tabindex", "0");
     expect(resultsWindow).toContainElement(cards()[0]);
     expect(resultsWindow).toContainElement(cards()[29]);
@@ -371,6 +372,23 @@ describe("GameMatcher batch, manual selection and BBCode flow", () => {
     expect(help.textContent).toContain("同名不同 AppID 会列出多个精确候选");
     expect(help.textContent).toContain("会尝试模糊候选");
     expect(help.textContent).toContain("没有任何通过阈值的候选");
+
+    const layout = screen.getByTestId("matcher-layout");
+    const columns = screen.getByTestId("matcher-columns");
+    const input = screen.getByLabelText("游戏名称，每行一个");
+    const bbcodePanel = screen.getByTestId("bbcode-panel");
+    expect(layout).toHaveClass("h-full", "min-h-0", "flex-col");
+    expect(columns).toHaveClass(
+      "min-h-0",
+      "flex-1",
+      "lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)]",
+    );
+    expect(screen.getByLabelText("输入与搜索")).toContainElement(input);
+    expect(screen.getByLabelText("输入与搜索")).not.toContainElement(
+      resultsWindow,
+    );
+    expect(columns).not.toContainElement(bbcodePanel);
+    expect(layout.lastElementChild).toBe(bbcodePanel);
   });
 
   it("shows a localized-name preparation hint while PICS enrichment is pending", async () => {

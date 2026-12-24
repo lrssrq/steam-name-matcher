@@ -30,8 +30,8 @@ export default function BbcodeOutput({ value, summary }: Props) {
   };
 
   return (
-    <div className="bg-steam-surface rounded-lg p-4 border border-white/5">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+    <div className="bg-steam-surface rounded-lg p-3 border border-white/5">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
         <h2 className="text-sm font-medium text-steam-text-muted uppercase tracking-wider">
           BBCode 输出
           {summary.links > 0 && (
@@ -96,8 +96,8 @@ export default function BbcodeOutput({ value, summary }: Props) {
         value={value}
         aria-label="BBCode 输出内容"
         placeholder="搜索结果会按输入顺序显示在这里；未匹配、待搜索和请求失败的行不会生成链接。"
-        className="w-full h-48 bg-steam-bg text-steam-text rounded-md p-3
-                   font-mono text-sm leading-relaxed resize-y
+        className="w-full h-20 bg-steam-bg text-steam-text rounded-md p-2
+                   font-mono text-xs leading-relaxed resize-none
                    border border-white/5 focus:outline-none
                    placeholder:text-steam-text-muted/50"
       />
