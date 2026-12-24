@@ -20,6 +20,7 @@ x-python-environment: &python-environment
   PICS_DIAGNOSTICS: ${PICS_DIAGNOSTICS:-true}
   PICS_DIAGNOSTIC_SAMPLE_SIZE: ${PICS_DIAGNOSTIC_SAMPLE_SIZE:-5}
   PICS_LOG_EVERY_BATCHES: ${PICS_LOG_EVERY_BATCHES:-10}
+  PICS_LOG_DIR: ${PICS_LOG_DIR:-/data/logs}
   MAX_BATCH_ITEMS: ${MAX_BATCH_ITEMS:-100}
   MAX_QUERY_LENGTH: ${MAX_QUERY_LENGTH:-200}
   MAX_CANDIDATES: ${MAX_CANDIDATES:-10}
@@ -60,9 +61,6 @@ services:
     <<: *python-service
     command: ["python", "-u", "worker.py"]
     environment: *python-environment
-    volumes:
-      - catalog-data:/data
-      - ./logs:/logs
     logging:
       driver: json-file
       options:

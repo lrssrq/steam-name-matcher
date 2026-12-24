@@ -30,7 +30,7 @@ def test_compose_has_exactly_web_api_worker_and_only_web_publishes_a_loopback_po
     assert "ports" not in services["worker"]
     assert services["worker"]["environment"]["DATABASE"] == "/data/steam_names.db"
     assert services["api"]["environment"]["DATABASE"] == "/data/steam_names.db"
-    assert services["worker"]["volumes"] == ["catalog-data:/data", "./logs:/logs"]
+    assert services["worker"]["volumes"] == ["catalog-data:/data"]
     assert services["api"]["volumes"] == ["catalog-data:/data"]
     assert services["worker"]["logging"]["driver"] == "json-file"
     assert services["worker"]["logging"]["options"]["max-size"] == "20m"
@@ -147,6 +147,9 @@ def test_env_example_has_all_required_names_without_prefilled_secrets():
         "PICS_DIAGNOSTIC_SAMPLE_SIZE",
     ):
         assert key in values
+    assert values["PICS_LOG_DIR"] == "/data/logs"
+    services = _compose()["services"]
+    assert services["worker"]["environment"]["PICS_LOG_DIR"] == "${PICS_LOG_DIR:-/data/logs}"
     assert "CHUNK_SIZE" not in values
     assert "PENDING_PRODUCT_PARK_AFTER" not in values
 

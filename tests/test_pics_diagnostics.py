@@ -10,7 +10,8 @@ import steam_pics
 
 def test_sanitized_diagnostics_exclude_secrets_buffers_and_limit_samples(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PICS_DIAGNOSTICS", True)
-    monkeypatch.setattr(config, "PICS_DIAGNOSTICS_FILE", str(tmp_path / "pics-diagnostics.jsonl"))
+    log_path = tmp_path / "auto-created" / "logs" / "pics-diagnostics.jsonl"
+    monkeypatch.setattr(config, "PICS_DIAGNOSTICS_FILE", str(log_path))
     monkeypatch.setattr(config, "PICS_DIAGNOSTIC_SAMPLE_SIZE", 2)
     diag = {
         "requested": 500,
@@ -29,7 +30,7 @@ def test_sanitized_diagnostics_exclude_secrets_buffers_and_limit_samples(tmp_pat
     assert "token" not in record and "buffer" not in record
     assert all("token" not in sample and "buffer" not in sample for sample in record["samples"])
 
-    lines = (tmp_path / "pics-diagnostics.jsonl").read_text(encoding="utf-8").splitlines()
+    lines = log_path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1
     stored = json.loads(lines[0])
     assert stored["requested"] == 500

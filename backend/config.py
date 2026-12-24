@@ -100,7 +100,7 @@ PICS_DIAGNOSTICS = os.getenv("PICS_DIAGNOSTICS", "true").lower() not in (
 )
 PICS_DIAGNOSTIC_SAMPLE_SIZE = _int_env("PICS_DIAGNOSTIC_SAMPLE_SIZE", 5, 0, 50)
 PICS_LOG_EVERY_BATCHES = _int_env("PICS_LOG_EVERY_BATCHES", 10, 1, 1000)
-PICS_LOG_DIR = os.getenv("PICS_LOG_DIR", "/logs")
+PICS_LOG_DIR = os.getenv("PICS_LOG_DIR", "/data/logs")
 PICS_DIAGNOSTICS_FILE = os.getenv(
     "PICS_DIAGNOSTICS_FILE",
     os.path.join(PICS_LOG_DIR, "pics-diagnostics.jsonl"),

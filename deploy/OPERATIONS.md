@@ -1,6 +1,6 @@
 # 运维手册：部署、备份、升级与故障排查
 
-适用版本：`v1.0.0-rc.15`（schema 5）。Compose 项目名
+适用版本：`v1.0.0-rc.16`（schema 5）。Compose 项目名
 `steam-name-matcher`，默认数据卷 `steam-name-matcher_catalog-data`，默认后端
 镜像 `steam-name-matcher-backend:local`，web 镜像 `steam-name-matcher-web:local`。
 完整首次部署命令见[仓库根 README](../README.md#完整部署流程)。
@@ -9,7 +9,7 @@
 
 | 服务 | 入口 | 卷 | 说明 |
 |---|---|---|---|
-| `worker` | `python -u worker.py` | `/data` + `/logs` | 唯一写入者；先发布 GetAppList 基础目录，再后台补全 PICS |
+| `worker` | `python -u worker.py` | `catalog-data:/data` | 唯一写入者；先发布 GetAppList 基础目录，再后台补全 PICS |
 | `api` | Gunicorn，`expose: 5000` | `/data` | 只读 Flask API，无宿主机端口 |
 | `web` | Next.js standalone | 无 | 仅 `127.0.0.1:${WEB_PORT}` 发布到主机，由 HTTPS 反代 |
 
@@ -32,8 +32,8 @@
 
 1. Docker Engine 24+、Compose v2、正式域名 DNS 和 TLS 证书已准备。
 2. 从新仓库获取代码到 `/srv/steam-name-matcher`；复制 `.env.example` 为 `.env`
-   并 `chmod 600`。创建日志目录并允许容器 UID 10001 写入：
-   `mkdir -p logs && chown 10001:10001 logs`。
+   并 `chmod 600`。`PICS_LOG_DIR` 默认 `/data/logs`，worker 会自行创建，无需在
+   宿主机执行 `mkdir`/`chown` 或配置日志绑定目录。
 3. 必填 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY`、
    `TURNSTILE_EXPECTED_HOSTNAME`、`SESSION_SECRET`、`INTERNAL_API_TOKEN`、
    `STEAM_API_KEY`。密钥不要出现在 commit、日志或聊天中。
@@ -45,10 +45,11 @@
 
 ## 4. 日志与状态
 
-- worker 的 `/logs` 绑定到宿主机 `./logs`；诊断文件为
-  `./logs/pics-diagnostics.jsonl`，20 MiB 轮转并保留 `.1`、`.2`。
+- `PICS_LOG_DIR` 默认 `/data/logs`（在 `catalog-data` 卷内）；worker 自动创建目录，
+  诊断文件为 `/data/logs/pics-diagnostics.jsonl`，20 MiB 轮转并保留 `.1`、`.2`。
 - Compose 为 worker 设置 `json-file` 日志驱动：`max-size=20m`、`max-file=5`。
-- 删除容器或数据卷不会删除 `./logs`；升级/迁移前可单独备份。
+- 诊断日志随数据卷保留；删除数据卷会一并删除，升级/迁移前可随数据库一起备份或
+  复制该 JSONL 文件。
 - 诊断只包含白名单数值统计和脱敏 AppID 样本；不会输出 API Key、Token、代理
   密码、完整 PICS buffer。
 - 常用命令：
@@ -82,7 +83,7 @@ docker compose cp "worker:/data/backups/$BACKUP" "/srv/backups/$BACKUP"
 
 ```bash
 cd /srv/steam-name-matcher
-# 1) 先在线备份数据库与 ./logs
+# 1) 先在线备份数据库与 /data/logs 诊断日志
 # 2) 拉取代码并重建
 git pull --ff-only
 docker compose build --pull
@@ -113,5 +114,5 @@ docker compose logs -f --tail=100 worker
 - 回滚代码前先停 worker、保留数据库与日志副本；如果回滚目标不接受当前 schema 5，
   使用经过校验的当前格式备份与新卷，不要编辑数据库降级。
 - 交付检查：`.env` 未提交；只有 web 发布 `127.0.0.1`；基础目录 `/ready` 通过且
-  `pics_status` 正确显示部分完成/冷却；`./logs` 已写诊断；备份恢复演练通过；
+`pics_status` 正确显示部分完成/冷却；`/data/logs` 已写诊断；备份恢复演练通过；
   不兼容数据卷从未被修改。

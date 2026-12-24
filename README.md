@@ -1,6 +1,6 @@
 # steam-name-matcher
 
-> 当前版本：**v1.0.0-rc.15**（两阶段目录架构，schema 5；只使用全新卷）。
+> 当前版本：**v1.0.0-rc.16**（两阶段目录架构，schema 5；只使用全新卷）。
 
 Steam 名称匹配工具：粘贴每行一个游戏名，自动或手动选择 Steam 游戏，并生成
 `[url=...]游戏名[/url]` BBCode。
@@ -34,7 +34,7 @@ Steam PICS / GetAppList ───────────────> worker.py
   异常空响应时只进入持久化冷却、不把整批标为不可用、不写补偿队列；冷却、探测和
   恢复状态保存在 `state` 中，重启后继续遵守冷却截止时间。
 - 原始 PICS 诊断统计（响应分片、`empty_buffer`、声明大小/实际 buffer、有效名称
-  比例等）写入 `/logs/pics-diagnostics.jsonl`，只记录白名单数值和脱敏 AppID 样本。
+  比例等）写入 `/data/logs/pics-diagnostics.jsonl`，只记录白名单数值和脱敏 AppID 样本。
 - Steam CM 仅通过 `steam-rv` 的 WebSocket 连接工作；CM 节点按负载选择、失败冷却
   并在单轮最多尝试 3 个，首轮优先分散主机并尽量包含一个 443 节点。
   `USE_PROXY=true` 时，Steam Web API 与 WebSocket 共用 `HTTP_PROXY`，支持 `http://`
@@ -113,8 +113,6 @@ git clone https://github.com/lrssrq/steam-name-matcher.git /srv/steam-name-match
 cd /srv/steam-name-matcher
 cp .env.example .env
 chmod 600 .env
-mkdir -p logs
-chown 10001:10001 logs
 openssl rand -hex 32   # 运行两次，分别用于 SESSION_SECRET 与 INTERNAL_API_TOKEN
 ```
 
@@ -177,10 +175,11 @@ docker compose exec -T worker python -m pics_status
 即使状态显示 PICS 仍在补全、冷却中或 Steam 暂时不可连接，只要
 `Search ready YES`，网页和 API 就应继续提供完整基础目录的搜索。
 
-`./logs` 绑定到 worker 的 `/logs`；结构化 PICS 诊断写入
-`./logs/pics-diagnostics.jsonl`（按 20 MiB 轮转，保留 `.1`/`.2`），容器日志由
-Compose 的 `json-file` 驱动按 `20m × 5` 轮转。删除容器或数据库卷不会删除宿主机
-上的 `./logs`；迁移或排障前可单独保留该目录。
+`PICS_LOG_DIR` 默认是 worker 已可写的 `/data/logs`（位于 `catalog-data` 数据卷）；
+worker 会自动创建目录并写入 `/data/logs/pics-diagnostics.jsonl`（按 20 MiB 轮转，
+保留 `.1`/`.2`），不需要在宿主机 `mkdir`、`chown` 或额外绑定目录。容器 stdout/stderr
+日志仍由 Compose 的 `json-file` 驱动按 `20m × 5` 轮转。诊断日志在数据卷内，删除
+数据卷会一并删除；需要留档时随数据库备份或另行复制该文件。
 
 ### 4. 配置 Nginx 与 HTTPS
 

@@ -83,8 +83,9 @@ python backup_sqlite.py --source /data/steam_names.db --output /data/backups/cat
 - 冷却 5→10→20→30 分钟封顶；到期用 `PICS_RECOVERY_PROBE_SIZE` 个已完成应用探测，
   成功后以 `PICS_RECOVERY_RATE_FACTOR` 降速，连续
   `PICS_RECOVERY_HEALTHY_BATCHES` 个健康批次回到 NORMAL；失败重新加倍冷却。
-- 结构化诊断写入 `PICS_DIAGNOSTICS_FILE`（容器内默认
-  `/logs/pics-diagnostics.jsonl`），只包含数值统计和白名单样本字段，不记录
+- 结构化诊断写入 `PICS_DIAGNOSTICS_FILE`（Compose 默认
+  `/data/logs/pics-diagnostics.jsonl`，目录由 worker 自动创建），只包含数值统计和
+  白名单样本字段，不记录
   API Key、Token、代理密码或原始 buffer。
 
 ## 测试
