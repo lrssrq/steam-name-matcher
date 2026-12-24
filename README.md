@@ -1,6 +1,6 @@
 # steam-name-matcher
 
-> 当前版本：**v1.0.0-rc.18**（两阶段目录架构，schema 5；只使用全新卷）。
+> 当前版本：**v1.0.0-rc.19**（两阶段目录架构，schema 5；只使用全新卷）。
 
 Steam 名称匹配工具：粘贴每行一个游戏名，自动或手动选择 Steam 游戏，并生成
 `[url=...]游戏名[/url]` BBCode。
@@ -29,6 +29,8 @@ Steam PICS / GetAppList ───────────────> worker.py
      不依赖 WebSocket/PICS，基础目录和索引通过校验后立即令 `/ready` 成功。
   2. 在后台用 PICS 补全 `pics_name` 与本地化名称。`name` 优先级为有效
      `pics_name` → `store_name`；补全中或冷却中搜索服务仍可用。
+- 首次 PICS 补全未完成前持续以 `pending` 补全批次优先，同时记录变更基线；补全
+  完成后才追平基线以来的增量变化，避免 Steam 持续产生的变更窗口饿死首次补全。
 - `apps.pics_status` 为 `pending`、`complete`、`unavailable` 或 `retry`；补全、
   补偿、增量与定期核对共享按 AppID 数量计算的均匀限速器。PICS 批次出现系统性
   异常空响应时只进入持久化冷却、不把整批标为不可用、不写补偿队列；冷却、探测和

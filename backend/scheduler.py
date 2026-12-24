@@ -90,31 +90,41 @@ def run_once(
         if guard.needs_probe():
             return {"task": "probe", **catalog.probe_pics(active_client, product_loader, guard)}
 
-        # Priority 2: incremental changes from the last safe change number.
+        # First-time PICS enrichment has priority while any pending rows exist.
+        # Its first batch records the change baseline before making a product
+        # request; incremental/sync work waits until the initial pass is done.
+        result = catalog.enrich_pics_batch(active_client, product_loader, guard)
+        if result.get("status") not in ("complete",):
+            return {"task": "pics_bootstrap", **result}
+
+        # Initial enrichment complete: catch up every change since that saved
+        # baseline.  A multi-batch window keeps this priority until finished.
         result = catalog.sync_changes_step(
             active_client,
             product_loader,
             guard,
             app_list_loader=app_list_loader,
         )
-        if result.get("status") != "up_to_date":
+        sync_status = result.get("status")
+        # Steam generates a small change window almost continuously.  Once a
+        # window is fully committed (or there is nothing to do), let this same
+        # tick continue to lower priorities; otherwise first-time enrichment
+        # would be starved forever by priority 2.
+        if sync_status not in ("up_to_date", "updated") or (
+            sync_status == "updated" and result.get("remaining", 0) > 0
+        ):
             return {"task": "incremental", **result}
 
-        # Priority 3: individual compensation due items.
+        # Individual compensation due items.
         result = catalog.retry_pending_step(active_client, product_loader, guard)
-        if result.get("status") != "idle":
+        if result.get("status") not in ("idle", "updated"):
             return {"task": "compensation", **result}
 
-        # Priority 4: initial PICS enrichment, one safe batch at a time.
-        result = catalog.enrich_pics_batch(active_client, product_loader, guard)
-        if result.get("status") not in ("complete",):
-            return {"task": "pics_bootstrap", **result}
-
-        # Priority 5: daily GetAppList refresh.
+        # Daily GetAppList refresh.
         if _catalog_refresh_due(now):
             return {"task": "catalog_refresh", **catalog.refresh_base_catalog(app_list_loader)}
 
-        # Priority 6: periodic all-app PICS reconciliation.
+        # Periodic all-app PICS reconciliation.
         if _reconcile_due(now):
             return {
                 "task": "reconcile",

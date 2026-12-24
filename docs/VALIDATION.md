@@ -1,13 +1,13 @@
 # 验证记录
 
-验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.18`（schema 5，两阶段目录）。
+验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.19`（schema 5，两阶段目录）。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 147 passed |
+| 后端 `pytest` | 149 passed |
 | 后端与测试 `pyflakes` | 通过 |
 | 前端 `npm test`（Vitest + Testing Library） | 46 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -48,8 +48,9 @@
 - `test_pics_diagnostics.py`：raw PICS 分类（valid/unknown/missing_token/empty_buffer/
   metadata_only/no_common/no_name/malformed_vdf/omitted/http_eligible）、统计字段、
   样本上限与敏感字段/原始 buffer 不落盘。
-- `test_pics_scheduler.py`：恢复探测优先级、增量优先于补偿与补全、一次 tick 最多
-  提交一个产品批次、冷却期间不发起产品查询且搜索保持 ready。
+- `test_pics_scheduler.py`：恢复探测最高优先、首次 `pending` 补全未完成时不进入
+  增量、补全完成后才追平持续变更窗口、增量窗口完成后同 tick 可处理补偿批次、
+  冷却期间不发起产品查询且搜索保持 ready。
 - `test_pics_recovery.py`：上述 280,000 应用局部失败、断点、冷却重启和自动恢复。
 - `test_incremental_sync.py`：Steam 变更号持续前进时固定当前增量窗口、每个 AppID
   完成后才推进基线；增量新应用即使暂时 `unavailable`/`retry` 也保持 FTS 行计数
@@ -88,3 +89,5 @@
 - 所有 PICS 产品查询（补全、增量、补偿、定期核对）共享同一持久化限速与冷却保护。
 - rc.16 起诊断目录由 `PICS_LOG_DIR` 指定，Compose 默认 `/data/logs`；worker 自动
   创建该目录并写入，不再需要宿主机 `./logs` 绑定、`mkdir` 或 `chown`。
+- rc.19 起首次 PICS 补全完成前不再被持续到达的 Steam 增量窗口抢占；基线仍在首个
+  补全批次前记录，补全完成后再追平基线以来的所有变更。

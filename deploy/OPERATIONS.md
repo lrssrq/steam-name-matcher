@@ -1,6 +1,6 @@
 # 运维手册：部署、备份、升级与故障排查
 
-适用版本：`v1.0.0-rc.18`（schema 5）。Compose 项目名
+适用版本：`v1.0.0-rc.19`（schema 5）。Compose 项目名
 `steam-name-matcher`，默认数据卷 `steam-name-matcher_catalog-data`，默认后端
 镜像 `steam-name-matcher-backend:local`，web 镜像 `steam-name-matcher-web:local`。
 完整首次部署命令见[仓库根 README](../README.md#完整部署流程)。
