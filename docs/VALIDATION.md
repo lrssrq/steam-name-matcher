@@ -1,13 +1,13 @@
 # 验证记录
 
-验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.16`（schema 5，两阶段目录）。
+验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.17`（schema 5，两阶段目录）。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 144 passed |
+| 后端 `pytest` | 145 passed |
 | 后端与测试 `pyflakes` | 通过 |
 | 前端 `npm test`（Vitest + Testing Library） | 46 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
@@ -37,7 +37,8 @@
 - `test_catalog_refresh.py`：GetAppList 增量刷新新增 pending 应用、保留 PICS 名称和
   本地化名、不删除暂时缺席的旧应用、失败时保持旧基础目录。
 - `test_pics_enrichment.py`：PICS 名称优先级、本地化名、`unavailable`/`retry` 状态、
-  不覆盖 store_name，以及按数据库 `pics_status` 而非数字进度恢复。
+  不覆盖 store_name、按数据库 `pics_status` 而非数字进度恢复，以及默认产品批次
+  loader 的 `(client, app_ids)` 参数顺序回归（避免 worker 把 client 当作 AppID 列表）。
 - `test_pics_rate_limit.py`：100/200/500/1000 AppID 的 2/4/10/20 秒间隔、最小间隔、
   `.pics_next_allowed_at` 持久化、重启/重连不借出突发额度、补偿重试共用限速器。
 - `test_pics_quality.py`：90%/50%/10% 质量阈值、小批次不触发系统性冷却、探测样本

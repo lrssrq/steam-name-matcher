@@ -173,8 +173,10 @@ def _fetch_batch(
     ids: list[int], client, product_loader: Callable | None, guard
 ) -> tuple[dict, float]:
     waited = guard.reserve(len(ids))
-    loader = product_loader or steam_pics.get_product_batch
-    batch = loader(ids, client)
+    if product_loader is None:
+        batch = steam_pics.get_product_batch(client, ids)
+    else:
+        batch = product_loader(ids, client)
     diag = dict(batch.get("diagnostics") or {})
     diag["rate_wait_ms"] = int(waited * 1000)
     try:

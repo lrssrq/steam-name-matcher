@@ -1,6 +1,6 @@
 {
   "name": "steam-name-matcher-frontend",
-  "version": "1.0.0-rc.16",
+  "version": "1.0.0-rc.17",
   "private": true,
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
