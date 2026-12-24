@@ -14,6 +14,7 @@
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
 | 前端 `npm run build` | 通过，Next.js 16.2.6 production/standalone 构建 |
 | 本地真实进程 HTTP 冒烟 | 10/10 通过 |
+| GitHub Actions 镜像构建 | 通过：run 51500098323，backend/web 两个 job 成功；`latest` 与 `v1.0.0-rc.21` 的 GHCR manifest 匿名可读 |
 | `python -m pics_status` 状态输出 | 通过（基础目录、补全计数、冷却与同步分区） |
 | 280,000 应用 PICS 局部失败恢复场景 | 通过（见下） |
 
@@ -99,4 +100,4 @@
   `pics` 进度计数，基础目录/FTS 完成后 API 即可按英文或商店默认名搜索。
 - rc.21 起 `v*` 标签或手动触发 GitHub Actions，自动构建并发布后端/web 镜像到
   GHCR；服务器部署使用 `docker compose pull`，仍保留 `docker compose build` 本地
-  备用路径。真实 GitHub Actions 运行需要在远端推送后观察。
+  备用路径。rc.21 已实际触发远端流水线并验证两个镜像标签可匿名拉取。
