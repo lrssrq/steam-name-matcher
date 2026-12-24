@@ -14,7 +14,7 @@
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
 | 前端 `npm run build` | 通过，Next.js 16.2.6 production/standalone 构建 |
 | 本地真实进程 HTTP 冒烟 | 10/10 通过 |
-| GitHub Actions 镜像构建 | 通过：rc.21 run 51500098323；rc.22 Release run 51504977376（release 事件），backend/web 两个 job 成功；`latest` 与 `v1.0.0-rc.22` 的 GHCR manifest 匿名可读 |
+| GitHub Actions 镜像构建 | 通过：rc.21 run 51500098323；rc.22 Release run 51504977376；rc.23 Release run 51509539588（均为 release 事件），backend/web 两个 job 成功；`latest` 与 `v1.0.0-rc.23` 的 GHCR 标签可读 |
 | `python -m pics_status` 状态输出 | 通过（基础目录、补全计数、冷却与同步分区） |
 | 280,000 应用 PICS 局部失败恢复场景 | 通过（见下） |
 
@@ -106,4 +106,5 @@
   一个版本标签并移动 `latest`，不再追加 `sha-...` 标签。rc.22 Release 已实际
   触发成功（run 51504977376）；rc.21 遗留的 `sha-5c37bad` 标签保留，之后不再新增。
 - rc.23 起桌面端为左输入/右结果分栏、BBCode 在底部，根容器使用视口高度且不产生
-  页面级滚动；结果窗口随可用高度伸缩并只在内部滚动。
+  页面级滚动；结果窗口随可用高度伸缩并只在内部滚动。rc.23 Release 已触发镜像
+  构建成功（run 51509539588），GHCR 中 `latest` 与 `v1.0.0-rc.23` 均存在。
