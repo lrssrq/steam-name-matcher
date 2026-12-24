@@ -36,15 +36,17 @@ def _float_env(name: str, default: float, minimum: float, maximum: float) -> flo
 
 
 DATABASE = os.getenv("DATABASE", "steam_names.db")
-CHUNK_SIZE = _int_env("CHUNK_SIZE", 200, 1, 5000)
-# Outer catalog chunks are written together; PICS product-info requests are
-# subdivided further so one large 1000-app request cannot exceed the timeout.
-PRODUCT_INFO_BATCH_SIZE = _int_env("PRODUCT_INFO_BATCH_SIZE", 100, 1, 1000)
+CATALOG_WRITE_BATCH_SIZE = _int_env("CATALOG_WRITE_BATCH_SIZE", 2000, 1, 50000)
+CATALOG_REFRESH_INTERVAL_SECONDS = _int_env(
+    "CATALOG_REFRESH_INTERVAL_SECONDS", 86400, 60, 90 * 24 * 3600
+)
+PRODUCT_INFO_BATCH_SIZE = _int_env("PRODUCT_INFO_BATCH_SIZE", 500, 1, 5000)
 LOG_LEVEL = os.getenv("LOG_LEVEL", "info").upper()
 STEAM_API_KEY = os.getenv("STEAM_API_KEY", "")
 HTTP_PROXY = os.getenv("HTTP_PROXY", "")
+HTTPS_PROXY = os.getenv("HTTPS_PROXY", "")
 USE_PROXY = os.getenv("USE_PROXY", "false").lower() not in ("false", "0", "no", "")
-STEAM_TIMEOUT = _float_env("STEAM_TIMEOUT_SECONDS", 30.0, 1.0, 120.0)
+STEAM_TIMEOUT = _float_env("STEAM_TIMEOUT_SECONDS", 60.0, 1.0, 300.0)
 STEAM_RETRIES = _int_env("STEAM_RETRIES", 2, 0, 10)
 STEAM_RETRY_BACKOFF_SECONDS = _float_env("STEAM_RETRY_BACKOFF_SECONDS", 1.0, 0.0, 60.0)
 # WebSocket CM connection settings.  Per-node handshake/login timeouts are
@@ -69,17 +71,43 @@ STEAM_CM_FAILURE_COOLDOWN_SECONDS = _int_env(
 STEAM_MAX_WS_MESSAGE_BYTES = _int_env(
     "STEAM_MAX_WS_MESSAGE_BYTES", 32 * 1024 * 1024, 1024 * 1024, 256 * 1024 * 1024
 )
-# After this many attempts for the same unexplained missing AppID, keep it in
-# the durable pending_products queue and let the sync cursor move; the worker
-# retries the queue on subsequent cycles.
-PENDING_PRODUCT_PARK_AFTER = _int_env("PENDING_PRODUCT_PARK_AFTER", 3, 1, 100)
-# Failed compensation-queue retries back off exponentially from this base.
-PENDING_PRODUCT_RETRY_BASE_SECONDS = _int_env(
-    "PENDING_PRODUCT_RETRY_BASE_SECONDS", 60, 0, 3600
+PICS_APPIDS_PER_MINUTE = _int_env("PICS_APPIDS_PER_MINUTE", 3000, 1, 1000000)
+PICS_MIN_REQUEST_INTERVAL_SECONDS = _float_env(
+    "PICS_MIN_REQUEST_INTERVAL_SECONDS", 0.5, 0.0, 600.0
+)
+PICS_QUALITY_MIN_BATCH_SIZE = _int_env("PICS_QUALITY_MIN_BATCH_SIZE", 50, 1, 5000)
+PICS_QUALITY_WARN_RATIO = _float_env("PICS_QUALITY_WARN_RATIO", 0.90, 0.0, 1.0)
+PICS_QUALITY_MIN_RATIO = _float_env("PICS_QUALITY_MIN_RATIO", 0.50, 0.0, 1.0)
+PICS_QUALITY_CRITICAL_RATIO = _float_env(
+    "PICS_QUALITY_CRITICAL_RATIO", 0.10, 0.0, 1.0
+)
+PICS_COOLDOWN_INITIAL_SECONDS = _int_env(
+    "PICS_COOLDOWN_INITIAL_SECONDS", 300, 1, 86400
+)
+PICS_COOLDOWN_MAX_SECONDS = _int_env("PICS_COOLDOWN_MAX_SECONDS", 1800, 1, 86400)
+PICS_RECOVERY_PROBE_SIZE = _int_env("PICS_RECOVERY_PROBE_SIZE", 20, 1, 500)
+PICS_RECOVERY_HEALTHY_BATCHES = _int_env(
+    "PICS_RECOVERY_HEALTHY_BATCHES", 3, 1, 100
+)
+PICS_RECOVERY_RATE_FACTOR = _float_env(
+    "PICS_RECOVERY_RATE_FACTOR", 0.5, 0.01, 1.0
+)
+PICS_DIAGNOSTICS = os.getenv("PICS_DIAGNOSTICS", "true").lower() not in (
+    "false",
+    "0",
+    "no",
+    "",
+)
+PICS_DIAGNOSTIC_SAMPLE_SIZE = _int_env("PICS_DIAGNOSTIC_SAMPLE_SIZE", 5, 0, 50)
+PICS_LOG_EVERY_BATCHES = _int_env("PICS_LOG_EVERY_BATCHES", 10, 1, 1000)
+PICS_LOG_DIR = os.getenv("PICS_LOG_DIR", "/logs")
+PICS_DIAGNOSTICS_FILE = os.getenv(
+    "PICS_DIAGNOSTICS_FILE",
+    os.path.join(PICS_LOG_DIR, "pics-diagnostics.jsonl"),
 )
 SYNC_INTERVAL_SECONDS = _float_env("SYNC_INTERVAL_SECONDS", 15.0, 1.0, 3600.0)
 RECONCILE_INTERVAL_SECONDS = _int_env(
-    "RECONCILE_INTERVAL_SECONDS", 7 * 24 * 3600, 3600, 90 * 24 * 3600
+    "RECONCILE_INTERVAL_SECONDS", 604800, 3600, 90 * 24 * 3600
 )
 
 INTERNAL_API_TOKEN = os.getenv("INTERNAL_API_TOKEN", "")

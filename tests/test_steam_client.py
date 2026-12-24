@@ -603,7 +603,7 @@ def test_scheduler_recreates_connected_but_logged_off_client(monkeypatch):
     )
     fresh = SimpleNamespace(connected=True, logged_on=True)
     monkeypatch.setattr(scheduler, "_client", old)
-    monkeypatch.setattr(scheduler, "_create_client", lambda: fresh)
+    monkeypatch.setattr(steam_client, "create_client", lambda: fresh)
 
     assert scheduler._get_persistent_client() is fresh
     assert scheduler._client is fresh

@@ -55,25 +55,48 @@ def test_config(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DEFAULT_CANDIDATE_LIMIT", 10)
     monkeypatch.setattr(config, "STEAM_RETRIES", 0)
     monkeypatch.setattr(config, "STEAM_RETRY_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(config, "CATALOG_WRITE_BATCH_SIZE", 1000)
+    monkeypatch.setattr(config, "PRODUCT_INFO_BATCH_SIZE", 50)
+    monkeypatch.setattr(config, "PICS_DIAGNOSTICS", False)
+    monkeypatch.setattr(config, "PICS_QUALITY_MIN_BATCH_SIZE", 50)
     return config
 
 
 @pytest.fixture
 def catalog(test_config):
-    test_config.CHUNK_SIZE = 1000
     db.init_db()
-    db.ensure_fts()
-    db.upsert_apps(SAMPLE_APPS)
-    db.set_state("service_ready", "1")
+    db.apply_catalog_entries([(app_id, name) for app_id, name, _ in SAMPLE_APPS])
+    db.commit_pics_results(
+        [
+            {
+                "app_id": app_id,
+                "status": "complete",
+                "pics_name": name,
+                "names": localized,
+            }
+            for app_id, name, localized in SAMPLE_APPS
+        ]
+    )
+    db.rebuild_fts()
+    db.set_states(
+        {
+            "catalog_status": "ready",
+            "catalog_total": str(len(SAMPLE_APPS)),
+            "catalog_updated_at": "1",
+            "service_ready": "1",
+            "pics_status": "complete",
+            "pics_total": str(len(SAMPLE_APPS)),
+            "pics_guard_state": "NORMAL",
+            "reconcile_completed_at": "1",
+        }
+    )
     return test_config
 
 
 @pytest.fixture
 def empty_catalog(test_config, monkeypatch):
-    monkeypatch.setattr(test_config, "CHUNK_SIZE", 2)
+    monkeypatch.setattr(test_config, "CATALOG_WRITE_BATCH_SIZE", 2)
     db.init_db()
-    db.ensure_fts()
-    db.set_state("service_ready", "1")
     return test_config
 
 

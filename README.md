@@ -1,12 +1,12 @@
 # steam-name-matcher
 
-> 当前版本：**v1.0.0-rc.14**（当前数据库格式基线；不迁移旧开发版数据库）。
+> 当前版本：**v1.0.0-rc.15**（两阶段目录架构，schema 5；只使用全新卷）。
 
 Steam 名称匹配工具：粘贴每行一个游戏名，自动或手动选择 Steam 游戏，并生成
 `[url=...]游戏名[/url]` BBCode。
 
 - **前端**：Next.js 16 App Router + React 19 + Tailwind CSS v4
-- **后端**：Flask + SQLite（FTS5 trigram）+ Steam PICS 同步 worker
+- **后端**：Flask + SQLite（FTS5 trigram）+ GetAppList 基础目录 + 后台 PICS 补全 worker
 - **匹配策略**：Python 统一执行“完整精确优先、必要时去掉末尾一段价格、模糊命中
   标黄”；Next.js 只负责输入校验、会话、批次去重、按实际查询量限流和结果分发
 - **部署**：Docker Compose 三个服务 `web` / `api` / `worker`；只有 `web` 发布到
@@ -24,11 +24,17 @@ Browser ──HTTPS──> Nginx ──> Next.js web (127.0.0.1:${WEB_PORT})
 Steam PICS / GetAppList ───────────────> worker.py ──writes─────┘
 ```
 
-- `worker` 是**唯一写入者**：负责数据库格式校验、初始化、补缺、名称核对和 PICS
-  增量同步。只有全部批次写入成功才推进 `change_number`。
-- 首次初始化会保留 `IStoreService/GetAppList` 返回的 `name`；当 PICS 对某个
-  AppID 明确返回无可读名称时，用该名称作为回退写入 `apps`，避免目录被大幅截断。
-  PICS 有名称时仍以 PICS 及其本地化名为准。
+- `worker` 是**唯一写入者**，初始化严格分两阶段：
+  1. 只用 `GetAppList` 建立包含全部 `AppID + store_name` 的基础目录并重建 FTS；
+     不依赖 WebSocket/PICS，基础目录和索引通过校验后立即令 `/ready` 成功。
+  2. 在后台用 PICS 补全 `pics_name` 与本地化名称。`name` 优先级为有效
+     `pics_name` → `store_name`；补全中或冷却中搜索服务仍可用。
+- `apps.pics_status` 为 `pending`、`complete`、`unavailable` 或 `retry`；补全、
+  补偿、增量与定期核对共享按 AppID 数量计算的均匀限速器。PICS 批次出现系统性
+  异常空响应时只进入持久化冷却、不把整批标为不可用、不写补偿队列；冷却、探测和
+  恢复状态保存在 `state` 中，重启后继续遵守冷却截止时间。
+- 原始 PICS 诊断统计（响应分片、`empty_buffer`、声明大小/实际 buffer、有效名称
+  比例等）写入 `/logs/pics-diagnostics.jsonl`，只记录白名单数值和脱敏 AppID 样本。
 - Steam CM 仅通过 `steam-rv` 的 WebSocket 连接工作；CM 节点按负载选择、失败冷却
   并在单轮最多尝试 3 个，首轮优先分散主机并尽量包含一个 443 节点。
   `USE_PROXY=true` 时，Steam Web API 与 WebSocket 共用 `HTTP_PROXY`，支持 `http://`
@@ -39,12 +45,13 @@ Steam PICS / GetAppList ───────────────> worker.py
   `REQUESTS_CA_BUNDLE`（或 `CURL_CA_BUNDLE`）指定自定义 CA 证书文件，同时用于
   Steam HTTP 与 WebSocket TLS。
 - `api` 没有发布端口，只读查询共享 SQLite；不初始化、不改写数据库、不启动调度器。
-- `web` 等待 `api` 的 `/ready` 健康检查通过。worker 未完成初始化/FTS 校验/核对时
-  `/ready` 返回 503 `not_ready`。
+- `web` 等待 `api` 的 `/ready` 健康检查通过。`/ready` 只取决于基础目录和搜索 FTS
+  是否发布成功；PICS 补全未完成、冷却中或 Steam 暂不可连接时仍返回 200。可用
+  `docker compose exec -T worker python -m pics_status` 查看后台 PICS 状态。
 - `web` 使用 `INTERNAL_API_TOKEN` 在 Compose 网络内调用内部 API；不要把 Python
   的 5000 端口发布到公网，也不要让反向代理直接指向 Python。
-- 当前数据库格式：`database_format=steam-name-matcher-catalog-v1`、
-  `schema_version=1`、`fts_version=1`，SQLite 文件头 `application_id=0x534e4d31`。
+- 当前数据库格式：`database_format=steam-name-matcher-catalog-v2`、
+  `schema_version=5`、`fts_version=1`，SQLite 文件头 `application_id=0x534e4d31`。
   只接受空库/当前格式；旧开发版数据库会报 `DatabaseFormatError` 并保持原文件不变，
   worker 以退出码 2 停止。当前版本不做自动迁移或字段回填。
 
@@ -106,6 +113,8 @@ git clone https://github.com/lrssrq/steam-name-matcher.git /srv/steam-name-match
 cd /srv/steam-name-matcher
 cp .env.example .env
 chmod 600 .env
+mkdir -p logs
+chown 10001:10001 logs
 openssl rand -hex 32   # 运行两次，分别用于 SESSION_SECRET 与 INTERNAL_API_TOKEN
 ```
 
@@ -135,8 +144,8 @@ docker compose up -d worker
 docker compose logs -f --tail=100 worker
 ```
 
-首次启动会先校验数据库格式，再拉取完整 Steam 应用目录；日志中出现
-`Worker bootstrap complete` 前请勿开放网页。另开终端检查：
+首次启动会校验数据库格式并用 GetAppList 建立完整基础目录；日志中出现
+`Catalog base is search-ready` 即可开放搜索，不需要等待 PICS 补全。另开终端检查：
 
 ```bash
 cd /srv/steam-name-matcher
@@ -158,6 +167,20 @@ curl -fsS http://127.0.0.1:3000/api/session
 `3000`，上面本机检查端口要相应替换。数据库只接受当前格式的新空卷；如果日志报
 `Unsupported catalog database format`，不要修改或覆盖旧文件，先确认旧卷已经备份，
 再为当前格式使用新卷。不要用 `docker compose down -v` 清空未确认的生产卷。
+
+基础目录就绪后 PICS 补全在后台继续。查看进度与保护状态：
+
+```bash
+docker compose exec -T worker python -m pics_status
+```
+
+即使状态显示 PICS 仍在补全、冷却中或 Steam 暂时不可连接，只要
+`Search ready YES`，网页和 API 就应继续提供完整基础目录的搜索。
+
+`./logs` 绑定到 worker 的 `/logs`；结构化 PICS 诊断写入
+`./logs/pics-diagnostics.jsonl`（按 20 MiB 轮转，保留 `.1`/`.2`），容器日志由
+Compose 的 `json-file` 驱动按 `20m × 5` 轮转。删除容器或数据库卷不会删除宿主机
+上的 `./logs`；迁移或排障前可单独保留该目录。
 
 ### 4. 配置 Nginx 与 HTTPS
 
@@ -208,8 +231,9 @@ docker compose logs --tail=100 worker
 - 完成真实 Turnstile 后搜索 `Portal 2`，以及 `Portal 2 15r`（开启“去价格”）；结果
   应为精确命中并显示正确 App ID。测试 `Cyberpunk 2077` 不被去价。
 - 用 `docker compose exec -T worker python -c "import db; print(db.readiness())"`
-  确认 `(True, 'ready')`；worker 日志应完成一次目录初始化，且 `change_number` 和
-  `last_sync_success_at` 在同步后合理更新。
+  确认 `(True, 'ready')`；`python -m pics_status` 应显示完整基础目录数，并分别显示
+  PICS 补全的 Complete/Unavailable/Pending/Retry 和保护状态。后台 PICS 的
+  `change_number` 与 `last_sync_*` 会在成功同步后更新。
 - 验证失败时可查看 `docker compose logs --tail=200 worker` 和
   `docker compose logs --tail=100 web`；不要在首次初始化时反复重启或删除卷。
 
@@ -248,7 +272,8 @@ docker compose logs -f --tail=100 worker
 当前数据库格式标识保持不变，正常升级不需要删除卷。升级后确认
 `docker compose exec -T worker python -c "import db; print(db.readiness())"` 返回
 `(True, 'ready')`；如果新版本不兼容数据库格式，worker 会明确报错退出而不是修改
-旧库。保留旧镜像、旧卷和备份直到验收完成。
+旧库。**rc.15 是新的 schema 5 格式，不兼容 rc.14 及更早数据卷，必须使用新的空卷**
+（本版本不提供迁移工具）。保留旧镜像、旧卷和备份直到验收完成。
 
 ### 8. 配置项与常见边界
 

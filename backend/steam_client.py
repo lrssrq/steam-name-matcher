@@ -89,9 +89,11 @@ SUPPORTED_PROXY_SCHEMES = {"http", "socks5", "socks5h", "socks4", "socks4a"}
 
 
 def _proxy_url() -> str | None:
-    if not (config.USE_PROXY and config.HTTP_PROXY):
+    if not config.USE_PROXY:
         return None
-    raw = config.HTTP_PROXY.strip()
+    raw = (config.HTTP_PROXY or config.HTTPS_PROXY).strip()
+    if not raw:
+        return None
     if "://" not in raw:
         raw = "http://" + raw
     scheme = raw.split("://", 1)[0].lower()

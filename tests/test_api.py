@@ -20,7 +20,7 @@ def test_health_is_liveness_and_ready_is_503_until_worker_finishes(client, auth_
     ready = client.get("/ready")
     assert ready.status_code == 503
     assert ready.get_json()["error"]["code"] == "not_ready"
-    assert ready.get_json()["error"]["reason"] == "initializing"
+    assert ready.get_json()["error"]["reason"] == "catalog_not_ready"
 
     blocked = client.get(
         "/search", query_string={"q": "Portal 2"}, headers=auth_headers
@@ -45,7 +45,7 @@ def test_ready_is_503_when_catalog_is_empty_even_if_the_flag_is_set(empty_catalo
     assert response.status_code == 503
     body = response.get_json()
     assert body["error"]["code"] == "not_ready"
-    assert body["error"]["reason"] == "catalog_empty"
+    assert body["error"]["reason"] == "catalog_not_ready"
 
 
 def test_internal_token_is_required(client, auth_headers, monkeypatch):

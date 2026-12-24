@@ -24,14 +24,9 @@ import config
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "5"
 FTS_VERSION = "1"
-# Independent from the historical schema_version numbering.  A pre-release
-# database may also have called itself "version 1"; only this marker identifies
-# the current catalog format.
-DATABASE_FORMAT = "steam-name-matcher-catalog-v1"
-# SQLite file-header application id ("SNM1") so a wrong volume mount is rejected
-# even before looking at any table.
+DATABASE_FORMAT = "steam-name-matcher-catalog-v2"
 DATABASE_APPLICATION_ID = 0x534E4D31
 
 _FTS_SPECIAL = re.compile(r'["*+\-():^]')
@@ -52,21 +47,26 @@ class DatabaseFormatError(RuntimeError):
 _SCHEMA_STATEMENTS = (
     """
     CREATE TABLE IF NOT EXISTS apps (
-        app_id        INTEGER PRIMARY KEY,
-        name          TEXT,
-        name_key      TEXT,
-        change_number INTEGER DEFAULT 0,
-        updated_at    TEXT DEFAULT (datetime('now'))
+        app_id          INTEGER PRIMARY KEY,
+        store_name      TEXT NOT NULL DEFAULT '',
+        pics_name       TEXT,
+        name            TEXT NOT NULL DEFAULT '',
+        name_key        TEXT NOT NULL DEFAULT '',
+        pics_status     TEXT NOT NULL DEFAULT 'pending'
+            CHECK (pics_status IN ('pending','complete','unavailable','retry')),
+        change_number   INTEGER NOT NULL DEFAULT 0,
+        pics_checked_at INTEGER,
+        updated_at      INTEGER NOT NULL
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS app_localized_names (
-        id       INTEGER PRIMARY KEY AUTOINCREMENT,
         app_id   INTEGER NOT NULL,
-        lang     TEXT,
-        name     TEXT,
-        name_key TEXT,
-        FOREIGN KEY (app_id) REFERENCES apps(app_id)
+        lang     TEXT NOT NULL,
+        name     TEXT NOT NULL,
+        name_key TEXT NOT NULL,
+        PRIMARY KEY (app_id, lang),
+        FOREIGN KEY (app_id) REFERENCES apps(app_id) ON DELETE CASCADE
     )
     """,
     """
@@ -79,28 +79,25 @@ _SCHEMA_STATEMENTS = (
     """
     CREATE TABLE IF NOT EXISTS state (
         key   TEXT PRIMARY KEY,
-        value TEXT
+        value TEXT NOT NULL
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS pending_products (
-        app_id          INTEGER PRIMARY KEY,
-        change_number   INTEGER,
-        attempts        INTEGER NOT NULL DEFAULT 1,
-        first_seen      TEXT NOT NULL DEFAULT (datetime('now')),
-        last_attempt    TEXT NOT NULL DEFAULT (datetime('now')),
-        next_attempt_at INTEGER NOT NULL DEFAULT 0,
-        last_error      TEXT
+        app_id        INTEGER PRIMARY KEY,
+        attempts      INTEGER NOT NULL DEFAULT 0,
+        next_retry_at INTEGER NOT NULL,
+        last_error    TEXT,
+        updated_at    INTEGER NOT NULL
     )
     """,
-    "CREATE INDEX IF NOT EXISTS idx_app_localized_names_app_id ON app_localized_names(app_id)",
     "CREATE INDEX IF NOT EXISTS idx_apps_name_key ON apps(name_key)",
-    "CREATE INDEX IF NOT EXISTS idx_app_localized_names_name_key ON app_localized_names(name_key)",
+    "CREATE INDEX IF NOT EXISTS idx_apps_pics_status ON apps(pics_status, app_id)",
+    "CREATE INDEX IF NOT EXISTS idx_localized_name_key ON app_localized_names(name_key)",
 )
 
 
 def _normalize_fts(text: str) -> str:
-    """Normalize text for the trigram FTS index."""
     text = _STRIP_SYMBOLS.sub(" ", text or "")
     text = _CAMEL.sub(" ", text)
     text = _ALPHA_NUM.sub(" ", text)
@@ -108,13 +105,11 @@ def _normalize_fts(text: str) -> str:
 
 
 def comparison_key(text: str | None) -> str:
-    """Compact, case-insensitive key used for full-name exact comparisons."""
     normalized = unicodedata.normalize("NFKC", text or "").casefold()
     return "".join(ch for ch in normalized if ch.isalnum())
 
 
 def spaced_key(text: str | None) -> str:
-    """Case-folded, punctuation-separated key used for fuzzy scoring."""
     normalized = unicodedata.normalize("NFKC", text or "").casefold()
     spaced = "".join(ch if ch.isalnum() else " " for ch in normalized)
     return _WHITESPACE.sub(" ", spaced).strip()
@@ -128,6 +123,7 @@ def get_conn(readonly: bool = False, timeout: float = 10.0) -> sqlite3.Connectio
         conn = sqlite3.connect(config.DATABASE, timeout=timeout)
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
+    conn.execute("PRAGMA foreign_keys=ON")
     if readonly:
         conn.execute("PRAGMA query_only=ON")
     return conn
@@ -148,23 +144,6 @@ def _state_in_conn(conn: sqlite3.Connection, key: str) -> str | None:
     return row["value"] if row else None
 
 
-def _delete_pending_ids_in_conn(
-    conn: sqlite3.Connection, app_ids: Iterable[int]
-) -> int:
-    ids = sorted({int(app_id) for app_id in app_ids})
-    removed = 0
-    for start in range(0, len(ids), 400):
-        chunk = ids[start : start + 400]
-        placeholders = ",".join("?" for _ in chunk)
-        cursor = conn.execute(
-            f"DELETE FROM pending_products WHERE app_id IN ({placeholders})",
-            chunk,
-        )
-        if cursor.rowcount and cursor.rowcount > 0:
-            removed += cursor.rowcount
-    return removed
-
-
 def _table_names(conn: sqlite3.Connection) -> set[str]:
     return {
         row["name"]
@@ -174,21 +153,32 @@ def _table_names(conn: sqlite3.Connection) -> set[str]:
     }
 
 
+def _required_schema_columns() -> dict[str, set[str]]:
+    return {
+        "apps": {
+            "app_id", "store_name", "pics_name", "name", "name_key",
+            "pics_status", "change_number", "pics_checked_at", "updated_at",
+        },
+        "app_localized_names": {"app_id", "lang", "name", "name_key"},
+        "pending_products": {"app_id", "attempts", "next_retry_at", "last_error", "updated_at"},
+        "state": {"key", "value"},
+    }
+
+
 def _database_format_problem(conn: sqlite3.Connection) -> str | None:
-    """Return a reason string if this is not the current catalog format."""
     application_id = conn.execute("PRAGMA application_id").fetchone()[0]
     if application_id != DATABASE_APPLICATION_ID:
         return f"application_id={application_id}"
-    required_tables = {
-        "apps",
-        "app_localized_names",
-        "apps_fts",
-        "state",
-        "pending_products",
-    }
-    missing = sorted(required_tables - _table_names(conn))
+    tables = _table_names(conn)
+    required_tables = set(_required_schema_columns()) | {"apps_fts"}
+    missing = sorted(required_tables - tables)
     if missing:
         return f"missing tables={','.join(missing)}"
+    for table, required in _required_schema_columns().items():
+        actual = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        missing_columns = sorted(required - actual)
+        if missing_columns:
+            return f"table {table} missing columns={','.join(missing_columns)}"
     format_id = _state_in_conn(conn, "database_format")
     if format_id != DATABASE_FORMAT:
         return f"database_format={format_id!r}"
@@ -203,11 +193,10 @@ def _create_schema(conn: sqlite3.Connection) -> None:
 
 
 def init_db() -> None:
-    """Create the current format on an empty file or validate an existing one.
+    """Create schema 5 on an empty file or validate the exact current schema.
 
-    No ALTER TABLE/backfill/auto-migration is performed.  An existing file with
-    a different format is rejected untouched so a wrong volume mount cannot
-    damage an old catalog.  Only the dedicated worker/maintenance CLI call this.
+    No ALTER TABLE, migration, repair, or compatibility path is supported.
+    Existing files with another format are rejected without modification.
     """
     database_path = Path(config.DATABASE)
     existed_before = database_path.exists()
@@ -218,9 +207,6 @@ def init_db() -> None:
             has_tables = bool(_table_names(conn))
             problem = _database_format_problem(conn) if has_tables else None
             if not has_tables and existed_before and size_before > 0:
-                # A non-empty file with no tables may be another application's
-                # empty SQLite database.  Only a neutral header (no application
-                # id or user version) is allowed to become our fresh catalog.
                 application_id = conn.execute("PRAGMA application_id").fetchone()[0]
                 user_version = conn.execute("PRAGMA user_version").fetchone()[0]
                 if application_id != 0 or user_version != 0:
@@ -228,14 +214,10 @@ def init_db() -> None:
                         "no catalog tables with foreign header "
                         f"application_id={application_id}, user_version={user_version}"
                     )
-                    has_tables = True  # route through the common rejection below
+                    has_tables = True
         except sqlite3.DatabaseError as exc:
             error_code = getattr(exc, "sqlite_errorcode", None)
             primary_code = error_code & 0xFF if isinstance(error_code, int) else None
-            # Only SQLITE_NOTADB means "this is not a SQLite catalog".  BUSY,
-            # LOCKED, IOERR, CORRUPT and other SQLite failures must surface as
-            # themselves so the worker retries or reports the real cause rather
-            # than telling the operator to replace the volume.
             if primary_code != sqlite3.SQLITE_NOTADB:
                 raise
             raise DatabaseFormatError(
@@ -251,11 +233,7 @@ def init_db() -> None:
                 )
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute("BEGIN")
-            _create_schema(conn)
-            conn.commit()
             return
-
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("BEGIN")
@@ -263,6 +241,9 @@ def init_db() -> None:
         _set_state_in_conn(conn, "database_format", DATABASE_FORMAT)
         _set_state_in_conn(conn, "schema_version", SCHEMA_VERSION)
         _set_state_in_conn(conn, "fts_version", FTS_VERSION)
+        _set_state_in_conn(conn, "catalog_status", "empty")
+        _set_state_in_conn(conn, "pics_status", "pending")
+        _set_state_in_conn(conn, "service_ready", "0")
         conn.execute(f"PRAGMA application_id = {DATABASE_APPLICATION_ID}")
         conn.commit()
     except Exception:
@@ -273,107 +254,16 @@ def init_db() -> None:
         conn.close()
 
 
-def _localized_rows(conn: sqlite3.Connection, app_id: int) -> list[sqlite3.Row]:
-    return conn.execute(
-        "SELECT lang, name FROM app_localized_names WHERE app_id = ? ORDER BY id",
-        (app_id,),
-    ).fetchall()
-
-
-def _replace_app_in_conn(
-    conn: sqlite3.Connection,
-    app_id: int,
-    name: str | None,
-    names_dict: Mapping[str, str] | None,
-    change_number: int | None = None,
-    *,
-    only_if_changed: bool = False,
-) -> bool:
-    name = name or ""
-    clean_names = {
-        str(lang): str(loc_name)
-        for lang, loc_name in (names_dict or {}).items()
-        if loc_name
-    }
-    existing = conn.execute(
-        "SELECT name, change_number FROM apps WHERE app_id = ?", (app_id,)
-    ).fetchone()
-    existing_names = {
-        row["lang"]: row["name"] for row in _localized_rows(conn, app_id)
-    }
-    if only_if_changed and existing and (existing["name"] or "") == name and existing_names == clean_names:
-        return False
-
-    if existing is None:
-        conn.execute(
-            """
-            INSERT INTO apps (app_id, name, name_key, change_number, updated_at)
-            VALUES (?, ?, ?, ?, datetime('now'))
-            """,
-            (app_id, name, comparison_key(name) or None, change_number or 0),
-        )
-    else:
-        if change_number is None:
-            conn.execute(
-                """
-                UPDATE apps
-                SET name = ?, name_key = ?, updated_at = datetime('now')
-                WHERE app_id = ?
-                """,
-                (name, comparison_key(name) or None, app_id),
-            )
-        else:
-            conn.execute(
-                """
-                UPDATE apps
-                SET name = ?, name_key = ?, change_number = ?,
-                    updated_at = datetime('now')
-                WHERE app_id = ?
-                """,
-                (name, comparison_key(name) or None, change_number, app_id),
-            )
-
-    conn.execute("DELETE FROM app_localized_names WHERE app_id = ?", (app_id,))
-    localized_texts: list[str] = []
-    for lang, loc_name in clean_names.items():
-        conn.execute(
-            """
-            INSERT INTO app_localized_names (app_id, lang, name, name_key)
-            VALUES (?, ?, ?, ?)
-            """,
-            (app_id, lang, loc_name, comparison_key(loc_name) or None),
-        )
-        localized_texts.append(loc_name)
-
-    conn.execute("DELETE FROM apps_fts WHERE rowid = ?", (app_id,))
-    conn.execute(
-        "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)",
-        (app_id, _normalize_fts(name), _normalize_fts(" ".join(localized_texts))),
-    )
-    return True
-
-
-def insert_app(
-    app_id: int,
-    name: str | None,
-    names_dict: Mapping[str, str] | None,
-    change_number: int | None = 0,
-    *,
-    only_if_changed: bool = False,
-) -> bool:
-    """Insert or replace one app and its FTS row, committing immediately."""
+def reset_catalog_for_rebuild() -> None:
+    """Clear catalog data when an interrupted base catalog is being rebuilt."""
     conn = get_conn()
     try:
-        changed = _replace_app_in_conn(
-            conn,
-            int(app_id),
-            name,
-            names_dict,
-            change_number,
-            only_if_changed=only_if_changed,
-        )
+        conn.execute("BEGIN")
+        conn.execute("DELETE FROM apps_fts")
+        conn.execute("DELETE FROM app_localized_names")
+        conn.execute("DELETE FROM apps")
+        conn.execute("DELETE FROM pending_products")
         conn.commit()
-        return changed
     except Exception:
         conn.rollback()
         raise
@@ -381,42 +271,522 @@ def insert_app(
         conn.close()
 
 
-def upsert_apps(
-    apps: Iterable[tuple[int, str, Mapping[str, str] | None]],
-    change_number: int | None = None,
-    *,
-    only_if_changed: bool = False,
-    clear_pending_ids: Iterable[int] | None = None,
-) -> int:
-    """Write a whole fetched chunk in one transaction.
+def apply_catalog_entries(entries: Iterable[tuple[int, str]]) -> int:
+    """Upsert GetAppList app IDs/store names without touching PICS names.
 
-    Returns the number of rows actually inserted/replaced.  Re-running a failed
-    chunk is safe: every app is upserted by app_id and its derived rows are
-    replaced, never duplicated.
+    PICS names and localized names are preserved for existing rows.  The FTS
+    index is rebuilt after the complete validated list has been written.
     """
     conn = get_conn()
     written = 0
+    now = int(time.time())
     try:
         conn.execute("BEGIN")
-        for app_id, name, names in apps:
-            if _replace_app_in_conn(
-                conn,
-                int(app_id),
-                name,
-                names,
-                change_number,
-                only_if_changed=only_if_changed,
-            ):
-                written += 1
-        if clear_pending_ids is not None:
-            # The pending rows must disappear in the same transaction as the
-            # app rows they compensate.  A failed insert rolls both back.
-            _delete_pending_ids_in_conn(conn, clear_pending_ids)
+        for raw_app_id, raw_store_name in entries:
+            app_id = int(raw_app_id)
+            store_name = str(raw_store_name or "").strip()
+            existing = conn.execute(
+                "SELECT pics_name FROM apps WHERE app_id = ?", (app_id,)
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO apps
+                        (app_id, store_name, pics_name, name, name_key,
+                         pics_status, change_number, updated_at)
+                    VALUES (?, ?, NULL, ?, ?, 'pending', 0, ?)
+                    """,
+                    (app_id, store_name, store_name, comparison_key(store_name), now),
+                )
+            else:
+                pics_name = str(existing["pics_name"] or "").strip()
+                if pics_name:
+                    conn.execute(
+                        "UPDATE apps SET store_name = ?, updated_at = ? WHERE app_id = ?",
+                        (store_name, now, app_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE apps SET store_name = ?, name = ?, name_key = ?, updated_at = ? "
+                        "WHERE app_id = ?",
+                        (store_name, store_name, comparison_key(store_name), now, app_id),
+                    )
+            written += 1
         conn.commit()
         return written
     except Exception:
         conn.rollback()
         raise
+    finally:
+        conn.close()
+
+
+def _localized_rows(conn: sqlite3.Connection, app_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT lang, name FROM app_localized_names WHERE app_id = ? ORDER BY lang",
+        (app_id,),
+    ).fetchall()
+
+
+def _clean_localized(names_dict: Mapping[str, str] | None) -> dict[str, str]:
+    return {
+        str(lang): str(loc_name).strip()
+        for lang, loc_name in (names_dict or {}).items()
+        if str(loc_name or "").strip()
+    }
+
+
+def _update_fts_row_in_conn(
+    conn: sqlite3.Connection, app_id: int, name: str, localized_names: list[str]
+) -> None:
+    conn.execute("DELETE FROM apps_fts WHERE rowid = ?", (app_id,))
+    conn.execute(
+        "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)",
+        (app_id, _normalize_fts(name), _normalize_fts(" ".join(localized_names))),
+    )
+
+
+def _queue_pending_in_conn(
+    conn: sqlite3.Connection, app_id: int, error: str | None, now: int
+) -> int:
+    row = conn.execute(
+        "SELECT attempts FROM pending_products WHERE app_id = ?", (app_id,)
+    ).fetchone()
+    attempts = int(row["attempts"]) + 1 if row else 1
+    delay = min(60 * (2 ** min(attempts - 1, 10)), 6 * 3600)
+    conn.execute(
+        """
+        INSERT INTO pending_products
+            (app_id, attempts, next_retry_at, last_error, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(app_id) DO UPDATE SET
+            attempts = excluded.attempts,
+            next_retry_at = excluded.next_retry_at,
+            last_error = excluded.last_error,
+            updated_at = excluded.updated_at
+        """,
+        (app_id, attempts, now + delay, error, now),
+    )
+    return attempts
+
+
+def commit_pics_results(results: Iterable[dict], now: int | None = None) -> int:
+    """Apply one already quality-approved PICS batch atomically.
+
+    Each item has app_id, status (complete/unavailable/retry), optional
+    pics_name, names, last_error, checked_at and change_number.
+    """
+    now = int(time.time() if now is None else now)
+    conn = get_conn()
+    written = 0
+    try:
+        conn.execute("BEGIN")
+        for item in results:
+            app_id = int(item["app_id"])
+            status = str(item["status"])
+            checked_at = int(item.get("checked_at", now))
+            existing = conn.execute(
+                "SELECT store_name FROM apps WHERE app_id = ?", (app_id,)
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO apps (app_id, store_name, name, name_key, pics_status, updated_at) "
+                    "VALUES (?, '', '', '', ?, ?)",
+                    (app_id, status, now),
+                )
+                store_name = ""
+            else:
+                store_name = str(existing["store_name"] or "").strip()
+            if status == "complete":
+                pics_name = str(item.get("pics_name") or "").strip()
+                clean_names = _clean_localized(item.get("names"))
+                effective = pics_name or store_name
+                conn.execute(
+                    """
+                    UPDATE apps SET pics_name = ?, name = ?, name_key = ?, pics_status = 'complete',
+                        pics_checked_at = ?, updated_at = ?,
+                        change_number = COALESCE(?, change_number)
+                    WHERE app_id = ?
+                    """,
+                    (
+                        pics_name or None,
+                        effective,
+                        comparison_key(effective),
+                        checked_at,
+                        now,
+                        item.get("change_number"),
+                        app_id,
+                    ),
+                )
+                conn.execute("DELETE FROM app_localized_names WHERE app_id = ?", (app_id,))
+                for lang, loc_name in clean_names.items():
+                    conn.execute(
+                        "INSERT INTO app_localized_names (app_id, lang, name, name_key) "
+                        "VALUES (?, ?, ?, ?)",
+                        (app_id, lang, loc_name, comparison_key(loc_name)),
+                    )
+                _update_fts_row_in_conn(conn, app_id, effective, list(clean_names.values()))
+                conn.execute("DELETE FROM pending_products WHERE app_id = ?", (app_id,))
+            elif status == "retry":
+                conn.execute(
+                    "UPDATE apps SET pics_status = 'retry', pics_checked_at = ?, updated_at = ?, "
+                    "change_number = COALESCE(?, change_number) WHERE app_id = ?",
+                    (checked_at, now, item.get("change_number"), app_id),
+                )
+                _queue_pending_in_conn(conn, app_id, item.get("last_error") or "retry", now)
+            elif status == "unavailable":
+                conn.execute(
+                    "UPDATE apps SET pics_status = 'unavailable', pics_checked_at = ?, updated_at = ?, "
+                    "change_number = COALESCE(?, change_number) WHERE app_id = ?",
+                    (checked_at, now, item.get("change_number"), app_id),
+                )
+                conn.execute("DELETE FROM pending_products WHERE app_id = ?", (app_id,))
+            elif status == "pending":
+                conn.execute(
+                    "UPDATE apps SET pics_status = 'pending', pics_checked_at = ?, updated_at = ?, "
+                    "change_number = COALESCE(?, change_number) WHERE app_id = ?",
+                    (checked_at, now, item.get("change_number"), app_id),
+                )
+                conn.execute("DELETE FROM pending_products WHERE app_id = ?", (app_id,))
+            else:
+                raise ValueError(f"Unsupported PICS status: {status}")
+            written += 1
+        conn.commit()
+        return written
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def queue_pending_products(
+    app_ids: Iterable[int], error: str | None = None, now: int | None = None
+) -> dict[int, int]:
+    ids = sorted({int(app_id) for app_id in app_ids})
+    if not ids:
+        return {}
+    now = int(time.time() if now is None else now)
+    conn = get_conn()
+    attempts: dict[int, int] = {}
+    try:
+        conn.execute("BEGIN")
+        for app_id in ids:
+            attempts[app_id] = _queue_pending_in_conn(conn, app_id, error, now)
+            conn.execute(
+                "UPDATE apps SET pics_status = 'retry', updated_at = ? WHERE app_id = ?",
+                (now, app_id),
+            )
+        conn.commit()
+        return attempts
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def clear_pending_products(app_ids: Iterable[int]) -> None:
+    ids = sorted({int(app_id) for app_id in app_ids})
+    if not ids:
+        return
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN")
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            conn.execute(f"DELETE FROM pending_products WHERE app_id IN ({placeholders})", chunk)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_pics_pending_ids(limit: int = 500) -> list[int]:
+    conn = get_conn(readonly=True)
+    try:
+        return [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT app_id FROM apps WHERE pics_status = 'pending' ORDER BY app_id LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def get_pics_healthy_sample_ids(limit: int = 20) -> list[int]:
+    conn = get_conn(readonly=True)
+    try:
+        return [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT app_id FROM apps WHERE pics_status = 'complete' ORDER BY app_id LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def get_pics_counts() -> dict[str, int]:
+    counts = {"pending": 0, "complete": 0, "unavailable": 0, "retry": 0}
+    conn = get_conn(readonly=True)
+    try:
+        for row in conn.execute(
+            "SELECT pics_status, COUNT(*) AS count FROM apps GROUP BY pics_status"
+        ).fetchall():
+            counts[str(row["pics_status"])] = int(row["count"])
+        return counts
+    finally:
+        conn.close()
+
+
+def get_due_pending_product_ids(limit: int = 500, now: int | None = None) -> list[int]:
+    now = int(time.time() if now is None else now)
+    conn = get_conn(readonly=True)
+    try:
+        return [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT app_id FROM pending_products WHERE next_retry_at <= ? "
+                "ORDER BY next_retry_at, app_id LIMIT ?",
+                (now, max(1, int(limit))),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def count_pending_products() -> int:
+    conn = get_conn(readonly=True)
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM pending_products").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def get_state(key: str, conn: sqlite3.Connection | None = None) -> str | None:
+    own = conn is None
+    conn = conn or get_conn(readonly=True)
+    try:
+        return _state_in_conn(conn, key)
+    finally:
+        if own:
+            conn.close()
+
+
+def set_state(key: str, value: object) -> None:
+    conn = get_conn()
+    try:
+        _set_state_in_conn(conn, key, value)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_states(values: Mapping[str, object]) -> None:
+    if not values:
+        return
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN")
+        for key, value in values.items():
+            _set_state_in_conn(conn, key, value)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def count_apps() -> int:
+    conn = get_conn(readonly=True)
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def get_all_app_ids(conn: sqlite3.Connection | None = None) -> set[int]:
+    own = conn is None
+    conn = conn or get_conn(readonly=True)
+    try:
+        return {int(row[0]) for row in conn.execute("SELECT app_id FROM apps").fetchall()}
+    finally:
+        if own:
+            conn.close()
+
+
+def get_app_ids_after(cursor: int, limit: int) -> list[int]:
+    conn = get_conn(readonly=True)
+    try:
+        return [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT app_id FROM apps WHERE app_id > ? ORDER BY app_id LIMIT ?",
+                (int(cursor), max(1, int(limit))),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def get_apps_pending_change_sync(
+    app_ids: Iterable[int], target_change_number: int, limit: int
+) -> list[int]:
+    requested = list(dict.fromkeys(int(app_id) for app_id in app_ids))
+    if not requested:
+        return []
+    current: dict[int, int] = {}
+    conn = get_conn(readonly=True)
+    try:
+        for start in range(0, len(requested), 400):
+            chunk = requested[start:start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT app_id, change_number FROM apps WHERE app_id IN ({placeholders})",
+                chunk,
+            ).fetchall():
+                current[int(row["app_id"])] = int(row["change_number"])
+    finally:
+        conn.close()
+    pending = [
+        app_id
+        for app_id in requested
+        if current.get(app_id, -1) < int(target_change_number)
+    ]
+    return pending[:max(1, int(limit))]
+
+
+def validate_fts(conn: sqlite3.Connection | None = None) -> bool:
+    own = conn is None
+    conn = conn or get_conn(readonly=False)
+    try:
+        try:
+            conn.execute("INSERT INTO apps_fts(apps_fts) VALUES('integrity-check')")
+            apps_count = conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0]
+            fts_count = conn.execute("SELECT COUNT(*) FROM apps_fts").fetchone()[0]
+            return apps_count == fts_count
+        except sqlite3.DatabaseError:
+            logger.warning("FTS integrity validation failed", exc_info=True)
+            return False
+    finally:
+        if own:
+            conn.close()
+
+
+def _rebuild_fts_in_conn(conn: sqlite3.Connection) -> int:
+    conn.execute("DELETE FROM apps_fts")
+    rows = conn.execute("SELECT app_id, name FROM apps ORDER BY app_id").fetchall()
+    ids = [int(row["app_id"]) for row in rows]
+    localized = _fetch_localized(conn, ids)
+    payload = []
+    for row in rows:
+        loc_text = " ".join(localized.get(int(row["app_id"]), {}).values())
+        payload.append(
+            (
+                int(row["app_id"]),
+                _normalize_fts(row["name"] or ""),
+                _normalize_fts(loc_text),
+            )
+        )
+    conn.executemany(
+        "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)", payload
+    )
+    _set_state_in_conn(conn, "fts_version", FTS_VERSION)
+    return len(payload)
+
+
+def rebuild_fts() -> int:
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN")
+        count = _rebuild_fts_in_conn(conn)
+        conn.commit()
+        return count
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def ensure_fts() -> bool:
+    conn = get_conn()
+    try:
+        if _state_in_conn(conn, "fts_version") == FTS_VERSION and validate_fts(conn):
+            return False
+        if conn.in_transaction:
+            conn.rollback()
+        conn.execute("BEGIN")
+        _rebuild_fts_in_conn(conn)
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_app_by_id(app_id: int) -> dict | None:
+    conn = get_conn(readonly=True)
+    try:
+        row = conn.execute(
+            "SELECT app_id, store_name, pics_name, name, pics_status, change_number, "
+            "pics_checked_at, updated_at FROM apps WHERE app_id = ?",
+            (int(app_id),),
+        ).fetchone()
+        if not row:
+            return None
+        names_rows = conn.execute(
+            "SELECT lang, name FROM app_localized_names WHERE app_id = ? ORDER BY lang",
+            (int(app_id),),
+        ).fetchall()
+        return {
+            "app_id": int(row["app_id"]),
+            "name": row["name"],
+            "store_name": row["store_name"],
+            "pics_name": row["pics_name"],
+            "pics_status": row["pics_status"],
+            "localized": {r["lang"]: r["name"] for r in names_rows if r["lang"] is not None},
+            "change_number": int(row["change_number"]),
+            "pics_checked_at": row["pics_checked_at"],
+            "updated_at": row["updated_at"],
+        }
+    finally:
+        conn.close()
+
+
+def readiness() -> tuple[bool, str]:
+    """Base directory readiness; PICS enrichment/cooldown never affects it."""
+    try:
+        conn = get_conn(readonly=True)
+    except sqlite3.Error:
+        return False, "database_unavailable"
+    try:
+        if _database_format_problem(conn) is not None:
+            return False, "unsupported_format"
+        if _state_in_conn(conn, "catalog_status") != "ready":
+            return False, "catalog_not_ready"
+        if _state_in_conn(conn, "service_ready") != "1":
+            return False, "catalog_not_ready"
+        apps_count = int(conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0])
+        if apps_count == 0:
+            return False, "catalog_empty"
+        fts_count = int(conn.execute("SELECT COUNT(*) FROM apps_fts").fetchone()[0])
+        if fts_count != apps_count:
+            return False, "fts_incomplete"
+        return True, "ready"
+    except sqlite3.Error:
+        logger.warning("Catalog readiness check failed", exc_info=True)
+        return False, "database_unavailable"
     finally:
         conn.close()
 
@@ -436,7 +806,7 @@ def _fetch_localized(
             SELECT app_id, lang, name
             FROM app_localized_names
             WHERE app_id IN ({placeholders})
-            ORDER BY app_id, id
+            ORDER BY app_id, lang
             """,
             chunk,
         ).fetchall()
@@ -782,317 +1152,3 @@ def search_fuzzy(
     finally:
         if own:
             conn.close()
-
-
-def get_app_by_id(app_id: int) -> dict | None:
-    conn = get_conn(readonly=True)
-    try:
-        row = conn.execute(
-            "SELECT app_id, name, change_number, updated_at FROM apps WHERE app_id = ?",
-            (app_id,),
-        ).fetchone()
-        if not row:
-            return None
-        names_rows = conn.execute(
-            "SELECT lang, name FROM app_localized_names WHERE app_id = ? ORDER BY id",
-            (app_id,),
-        ).fetchall()
-        return {
-            "app_id": row["app_id"],
-            "name": row["name"],
-            "change_number": row["change_number"],
-            "updated_at": row["updated_at"],
-            "localized": {
-                r["lang"]: r["name"] for r in names_rows if r["lang"] is not None
-            },
-        }
-    finally:
-        conn.close()
-
-
-def _rebuild_fts_in_conn(conn: sqlite3.Connection) -> int:
-    conn.execute("DELETE FROM apps_fts")
-    rows = conn.execute(
-        "SELECT app_id, name FROM apps ORDER BY app_id"
-    ).fetchall()
-    ids = [row["app_id"] for row in rows]
-    localized = _fetch_localized(conn, ids)
-    payload = []
-    for row in rows:
-        loc_text = " ".join(localized.get(row["app_id"], {}).values())
-        payload.append(
-            (row["app_id"], _normalize_fts(row["name"] or ""), _normalize_fts(loc_text))
-        )
-    conn.executemany(
-        "INSERT INTO apps_fts(rowid, name, localized_names) VALUES (?, ?, ?)", payload
-    )
-    _set_state_in_conn(conn, "fts_version", FTS_VERSION)
-    return len(payload)
-
-
-def validate_fts(conn: sqlite3.Connection | None = None) -> bool:
-    own = conn is None
-    # FTS5's integrity-check command opens a write transaction even though it
-    # only verifies shadow tables, so this maintenance check needs the worker's
-    # writable connection rather than the API's read-only connection.
-    conn = conn or get_conn(readonly=False)
-    try:
-        try:
-            conn.execute("INSERT INTO apps_fts(apps_fts) VALUES('integrity-check')")
-            apps_count = conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0]
-            fts_count = conn.execute("SELECT COUNT(*) FROM apps_fts").fetchone()[0]
-            return apps_count == fts_count
-        except sqlite3.DatabaseError:
-            logger.warning("FTS integrity validation failed", exc_info=True)
-            return False
-    finally:
-        if own:
-            conn.close()
-
-
-def ensure_fts() -> bool:
-    """Rebuild only when the format version differs or validation fails."""
-    conn = get_conn()
-    try:
-        version = _state_in_conn(conn, "fts_version")
-        if version == FTS_VERSION and validate_fts(conn):
-            return False
-        logger.info("Rebuilding FTS index (stored version=%r, expected=%r)", version, FTS_VERSION)
-        _rebuild_fts_in_conn(conn)
-        conn.commit()
-        return True
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def get_state(key: str, conn: sqlite3.Connection | None = None) -> str | None:
-    own = conn is None
-    conn = conn or get_conn(readonly=True)
-    try:
-        return _state_in_conn(conn, key)
-    finally:
-        if own:
-            conn.close()
-
-
-def set_state(key: str, value: object) -> None:
-    conn = get_conn()
-    try:
-        _set_state_in_conn(conn, key, value)
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def set_states(values: Mapping[str, object]) -> None:
-    """Commit several state keys in one SQLite transaction.
-
-    Task creation/completion and sync success updates must never leave a
-    half-written mode, cursor or change number after a crash.
-    """
-    if not values:
-        return
-    conn = get_conn()
-    try:
-        conn.execute("BEGIN")
-        for key, value in values.items():
-            _set_state_in_conn(conn, key, value)
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def count_apps() -> int:
-    conn = get_conn(readonly=True)
-    try:
-        return conn.execute("SELECT COUNT(*) FROM apps").fetchone()[0]
-    finally:
-        conn.close()
-
-
-def get_all_app_ids(conn: sqlite3.Connection | None = None) -> set[int]:
-    own = conn is None
-    conn = conn or get_conn(readonly=True)
-    try:
-        return {row[0] for row in conn.execute("SELECT app_id FROM apps")}
-    finally:
-        if own:
-            conn.close()
-
-
-def get_app_ids_after(cursor: int, limit: int) -> list[int]:
-    conn = get_conn(readonly=True)
-    try:
-        return [
-            row[0]
-            for row in conn.execute(
-                "SELECT app_id FROM apps WHERE app_id > ? ORDER BY app_id LIMIT ?",
-                (cursor, limit),
-            ).fetchall()
-        ]
-    finally:
-        conn.close()
-
-
-def _pending_retry_delay(attempts: int) -> int:
-    base = int(config.PENDING_PRODUCT_RETRY_BASE_SECONDS)
-    if base <= 0:
-        return 0
-    exponent = max(0, attempts - 2)
-    return int(min(base * (2**exponent), 6 * 3600))
-
-
-def record_pending_products(
-    app_ids: Iterable[int],
-    *,
-    change_number: int | None = None,
-    error: str | None = None,
-) -> dict[int, int]:
-    """Durably record IDs that Steam omitted after the immediate retry budget.
-
-    Returns the incremented attempt count for every recorded app ID.  This
-    lets the sync loop distinguish a first unexplained omission (keep the old
-    cursor) from a persistent one (park in the queue after a threshold so one
-    bad AppID cannot block all future updates).
-    """
-    ids = sorted({int(app_id) for app_id in app_ids})
-    if not ids:
-        return {}
-    conn = get_conn()
-    attempts: dict[int, int] = {}
-    try:
-        conn.execute("BEGIN")
-        for app_id in ids:
-            row = conn.execute(
-                "SELECT attempts FROM pending_products WHERE app_id = ?",
-                (app_id,),
-            ).fetchone()
-            if row is None:
-                updated_attempts = 1
-                conn.execute(
-                    """
-                    INSERT INTO pending_products
-                        (app_id, change_number, attempts, last_error)
-                    VALUES (?, ?, 1, ?)
-                    """,
-                    (app_id, change_number, error),
-                )
-            else:
-                updated_attempts = int(row["attempts"]) + 1
-                next_attempt_at = int(time.time()) + _pending_retry_delay(
-                    updated_attempts
-                )
-                conn.execute(
-                    """
-                    UPDATE pending_products
-                    SET attempts = ?,
-                        change_number = COALESCE(?, change_number),
-                        last_attempt = datetime('now'),
-                        next_attempt_at = ?,
-                        last_error = ?
-                    WHERE app_id = ?
-                    """,
-                    (
-                        updated_attempts,
-                        change_number,
-                        next_attempt_at,
-                        error,
-                        app_id,
-                    ),
-                )
-            attempts[app_id] = updated_attempts
-        conn.commit()
-        return attempts
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def get_pending_product_ids(limit: int = 1000) -> list[int]:
-    conn = get_conn(readonly=True)
-    try:
-        return [
-            int(row[0])
-            for row in conn.execute(
-                "SELECT app_id FROM pending_products "
-                "ORDER BY next_attempt_at, last_attempt, app_id LIMIT ?",
-                (max(1, int(limit)),),
-            ).fetchall()
-        ]
-    finally:
-        conn.close()
-
-
-def get_due_pending_product_ids(limit: int = 1000) -> list[int]:
-    """Return only queue entries whose backoff has elapsed, fairest first."""
-    conn = get_conn(readonly=True)
-    try:
-        now = int(time.time())
-        return [
-            int(row[0])
-            for row in conn.execute(
-                "SELECT app_id FROM pending_products "
-                "WHERE next_attempt_at <= ? "
-                "ORDER BY next_attempt_at, last_attempt, app_id LIMIT ?",
-                (now, max(1, int(limit))),
-            ).fetchall()
-        ]
-    finally:
-        conn.close()
-
-
-def get_parked_product_ids(threshold: int) -> set[int]:
-    """IDs that already reached the parking threshold in an earlier cycle."""
-    conn = get_conn(readonly=True)
-    try:
-        return {
-            int(row[0])
-            for row in conn.execute(
-                "SELECT app_id FROM pending_products WHERE attempts >= ?",
-                (int(threshold),),
-            ).fetchall()
-        }
-    finally:
-        conn.close()
-
-
-def count_pending_products() -> int:
-    conn = get_conn(readonly=True)
-    try:
-        return int(conn.execute("SELECT COUNT(*) FROM pending_products").fetchone()[0])
-    finally:
-        conn.close()
-
-
-def readiness() -> tuple[bool, str]:
-    """Return (ready, reason) without raising for a missing/uninitialized DB."""
-    try:
-        conn = get_conn(readonly=True)
-    except sqlite3.Error:
-        return False, "database_unavailable"
-    try:
-        if _database_format_problem(conn) is not None:
-            return False, "unsupported_format"
-        if _state_in_conn(conn, "service_ready") != "1":
-            return False, "initializing"
-        # A flag alone is not proof of a usable catalog.  An initialization
-        # that received no usable Steam products must never open the site with
-        # an empty search index.
-        if conn.execute("SELECT 1 FROM apps LIMIT 1").fetchone() is None:
-            return False, "catalog_empty"
-        if conn.execute("SELECT 1 FROM apps_fts LIMIT 1").fetchone() is None:
-            return False, "fts_empty"
-        return True, "ready"
-    except sqlite3.Error:
-        logger.warning("Catalog readiness check failed", exc_info=True)
-        return False, "database_unavailable"
-    finally:
-        conn.close()

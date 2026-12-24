@@ -69,8 +69,11 @@ def backup_database(source: str | Path, output: str | Path) -> dict:
             "schema_version",
             "fts_version",
             "change_number",
-            "init_progress",
-            "reconcile_last_completed_at",
+            "catalog_status",
+            "catalog_total",
+            "pics_status",
+            "pics_guard_state",
+            "reconcile_completed_at",
         )
         state = {key: value for key, value in state_rows if key in keys}
         dest_conn.close()

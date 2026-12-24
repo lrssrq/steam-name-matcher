@@ -30,13 +30,17 @@ def test_compose_has_exactly_web_api_worker_and_only_web_publishes_a_loopback_po
     assert "ports" not in services["worker"]
     assert services["worker"]["environment"]["DATABASE"] == "/data/steam_names.db"
     assert services["api"]["environment"]["DATABASE"] == "/data/steam_names.db"
-    assert services["worker"]["volumes"] == ["catalog-data:/data"]
+    assert services["worker"]["volumes"] == ["catalog-data:/data", "./logs:/logs"]
     assert services["api"]["volumes"] == ["catalog-data:/data"]
+    assert services["worker"]["logging"]["driver"] == "json-file"
+    assert services["worker"]["logging"]["options"]["max-size"] == "20m"
+    assert services["worker"]["logging"]["options"]["max-file"] == "5"
     assert "catalog-data" in compose["volumes"]
 
 
 def test_database_format_uses_the_renamed_project():
-    assert db.DATABASE_FORMAT == "steam-name-matcher-catalog-v1"
+    assert db.DATABASE_FORMAT == "steam-name-matcher-catalog-v2"
+    assert db.SCHEMA_VERSION == "5"
 
 
 def test_compose_separates_entries_and_waits_for_readiness():
@@ -77,9 +81,8 @@ def test_only_the_worker_entrypoint_runs_catalog_initialization_or_scheduling():
     assert not (ROOT / "backend" / "scheduler_daemon.py").exists()
     assert "scheduler.py" not in start_script
     assert "&" not in start_script.split("set -eu", 1)[1].split("exec gunicorn", 1)[0]
-    assert "initialize_catalog" in worker_source
-    assert "reconcile_catalog" in worker_source
-    assert "check_changelist" in worker_source
+    assert "initialize_base_catalog" in worker_source
+    assert "run_once" in worker_source
     assert "BackgroundScheduler" not in scheduler_source
     for source in (worker_source, init_source, scheduler_source):
         assert "input(" not in source
@@ -132,6 +135,20 @@ def test_env_example_has_all_required_names_without_prefilled_secrets():
     assert values["MAX_LINES"] == "100"
     assert values["SEARCH_BATCH_SIZE"] == "25"
     assert values["USE_PROXY"] == "false"
+    for key in (
+        "CATALOG_WRITE_BATCH_SIZE",
+        "CATALOG_REFRESH_INTERVAL_SECONDS",
+        "PICS_APPIDS_PER_MINUTE",
+        "PICS_MIN_REQUEST_INTERVAL_SECONDS",
+        "PICS_QUALITY_MIN_BATCH_SIZE",
+        "PICS_COOLDOWN_INITIAL_SECONDS",
+        "PICS_RECOVERY_PROBE_SIZE",
+        "PICS_DIAGNOSTICS",
+        "PICS_DIAGNOSTIC_SAMPLE_SIZE",
+    ):
+        assert key in values
+    assert "CHUNK_SIZE" not in values
+    assert "PENDING_PRODUCT_PARK_AFTER" not in values
 
 
 def test_online_backup_is_consistent_does_not_overwrite_and_reports_counts(catalog, tmp_path):

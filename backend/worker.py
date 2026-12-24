@@ -1,8 +1,4 @@
-"""Single worker process: database preparation, bootstrap, reconciliation, sync.
-
-Start exactly one instance of this process (Compose does so).  It is the only
-component that writes the shared SQLite volume in normal operation.
-"""
+"""Single worker: base catalog first, then background PICS enrichment/sync."""
 from __future__ import annotations
 
 import gevent.monkey
@@ -20,62 +16,15 @@ logger = logging.getLogger(__name__)
 
 
 def bootstrap() -> dict:
-    """Reach a consistent, search-ready catalog or raise for a later retry."""
-    # Validates the format first and creates the complete schema on an empty
-    # file.  Incompatible existing files raise DatabaseFormatError untouched.
+    """Publish a complete GetAppList catalog without waiting for PICS."""
     db.init_db()
-    db.set_state("service_ready", "0")
-    rebuilt_fts = db.ensure_fts()
-    had_catalog = db.count_apps() > 0
-
-    # Capture this before GetAppList/full bootstrap.  It is the starting point
-    # for catching up changes that occur while the large catalog is loading,
-    # and it stays persisted if bootstrap is interrupted and retried.
-    baseline_change = scheduler.capture_change_baseline()
-    init_result = scheduler.initialize_catalog()
-    if not had_catalog and db.get_state("reconcile_running") != "1":
-        # A fresh full initialization has just fetched every name.  Existing
-        # catalogs instead use the normal reconciliation schedule below.  Do
-        # not overwrite an outstanding task that is being resumed.
-        db.set_states(
-            {
-                "reconcile_last_completed_at": str(int(time.time())),
-                "reconcile_last_task_key": "standard",
-                "reconcile_last_task_mode": scheduler.ReconcileMode.ROUTINE.value,
-                "last_reconcile_error": "",
-            }
-        )
-    reconcile_result = scheduler.reconcile_catalog()
-    if db.count_apps() == 0:
-        raise RuntimeError(
-            "Catalog bootstrap produced zero usable apps; refusing to mark ready"
-        )
-    # The app list can be minutes old by the time initialization finishes.
-    # Catch up every PICS change since the pre-initialization baseline before
-    # opening the service; failures leave service_ready unset and are retried.
-    catch_up_result = scheduler.check_changelist()
-    db.set_state("service_ready", "1")
+    result = scheduler.initialize_base_catalog()
     ready, reason = db.readiness()
     if not ready:
-        db.set_state("service_ready", "0")
-        raise RuntimeError(f"Catalog readiness check failed after bootstrap: {reason}")
+        raise RuntimeError(f"Base catalog readiness check failed: {reason}")
     db.set_state("worker_started_at", str(int(time.time())))
-    summary = {
-        "init": init_result,
-        "baseline_change": baseline_change,
-        "catch_up": catch_up_result,
-        "reconcile": reconcile_result,
-        "fts_rebuilt": rebuilt_fts,
-    }
-    logger.info("Worker bootstrap complete: %s", summary)
-    return summary
-
-
-def _set_not_ready_safely() -> None:
-    try:
-        db.set_state("service_ready", "0")
-    except Exception:
-        logger.debug("Could not clear service_ready", exc_info=True)
+    logger.info("Worker bootstrap complete: %s", result)
+    return result
 
 
 def main() -> None:
@@ -99,48 +48,25 @@ def main() -> None:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
             logger.exception(
-                "Worker bootstrap failed; readiness stays false and retry follows in %.0fs",
+                "Base catalog bootstrap failed; search stays unavailable and retry follows in %.0fs",
                 startup_delay,
             )
-            _set_not_ready_safely()
             time.sleep(startup_delay)
 
     logger.info(
-        "Worker ready; polling PICS every %.0fs", config.SYNC_INTERVAL_SECONDS
+        "Catalog base is search-ready; PICS enrichment and sync continue in background"
     )
     while True:
         try:
-            result = scheduler.check_changelist()
-            logger.info("Scheduled sync result: %s", result)
+            result = scheduler.run_once()
+            if result.get("task") not in ("idle", "cooldown"):
+                logger.info("Scheduled PICS step: %s", result)
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
             logger.exception(
-                "Scheduled PICS sync failed; change_number was not advanced"
+                "Scheduled PICS step failed; base search remains available"
             )
-
-        try:
-            reconcile_result = scheduler.reconcile_catalog()
-            if reconcile_result.get("status") != "skipped":
-                logger.info("Scheduled reconciliation result: %s", reconcile_result)
-        except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
-            logger.exception(
-                "Scheduled reconciliation failed; it will resume from reconcile_cursor"
-            )
-
-        try:
-            pending_result = scheduler.retry_pending_products()
-            if pending_result.get("status") not in ("idle", "waiting"):
-                logger.info("Pending product compensation result: %s", pending_result)
-        except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
-            logger.exception(
-                "Pending product compensation failed; queue retained for retry"
-            )
-
         time.sleep(config.SYNC_INTERVAL_SECONDS)
 
 
