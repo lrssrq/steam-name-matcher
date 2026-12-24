@@ -11,6 +11,7 @@ import {
 
 import type {
   ApiErrorShape,
+  CatalogPicsProgress,
   LineItem,
   LineState,
   ManualSelections,
@@ -18,7 +19,13 @@ import type {
   SearchOutcome,
 } from "@/types/game";
 import { SEARCH_CONCURRENCY } from "@/lib/constants";
-import { ApiError, fetchSession, searchBatch, verifyTurnstile } from "@/lib/api";
+import {
+  ApiError,
+  fetchCatalogStatus,
+  fetchSession,
+  searchBatch,
+  verifyTurnstile,
+} from "@/lib/api";
 import {
   conditionKey,
   extractOutcome,
@@ -60,6 +67,8 @@ export default function GameMatcher() {
   const [verifying, setVerifying] = useState(false);
   const [searchPending, setSearchPending] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [picsProgress, setPicsProgress] =
+    useState<CatalogPicsProgress | null>(null);
 
   // Mutable working copies are updated synchronously with their React state so
   // late responses and rapid text edits never depend on a stale render closure.
@@ -119,6 +128,33 @@ export default function GameMatcher() {
       });
     return () => controller.abort();
   }, [updateVerified]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const loadStatus = async () => {
+      try {
+        const status = await fetchCatalogStatus();
+        if (cancelled) return;
+        setPicsProgress(status);
+        if (!status.enrichmentComplete) {
+          timer = setTimeout(() => {
+            void loadStatus();
+          }, 30_000);
+        }
+      } catch {
+        if (cancelled) return;
+        timer = setTimeout(() => {
+          void loadStatus();
+        }, 60_000);
+      }
+    };
+    void loadStatus();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -589,6 +625,26 @@ export default function GameMatcher() {
           API 配置。
         </div>
       )}
+
+      {picsProgress?.available &&
+        !picsProgress.enrichmentComplete &&
+        picsProgress.pending > 0 && (
+          <div
+            role="status"
+            data-testid="pics-progress-hint"
+            className="rounded-lg border border-steam-accent/30 bg-steam-accent/10 px-4 py-3 text-sm text-steam-text-muted"
+          >
+            <span className="font-medium text-steam-text">
+              正在准备本地化名字。
+            </span>{" "}
+            当前可以先搜索英文名或商店默认名称，本地化别名会在后台逐步补齐。
+            <span className="mt-1 block text-xs text-steam-text-muted/80">
+              已处理{" "}
+              {picsProgress.complete + picsProgress.unavailable} /{" "}
+              {picsProgress.total} 个应用
+            </span>
+          </div>
+        )}
 
       {globalError && (
         <div

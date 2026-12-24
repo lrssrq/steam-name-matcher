@@ -1,15 +1,15 @@
 # 验证记录
 
-验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.19`（schema 5，两阶段目录）。
+验证日期：2026-12-24（Asia/Shanghai）。版本：`1.0.0-rc.20`（schema 5，两阶段目录）。
 所有命令在统一仓库运行，数据库测试使用临时目录；没有使用生产库或线上配置。
 
 ## 已执行并通过
 
 | 检查 | 结果 |
 |---|---|
-| 后端 `pytest` | 149 passed |
+| 后端 `pytest` | 150 passed |
 | 后端与测试 `pyflakes` | 通过 |
-| 前端 `npm test`（Vitest + Testing Library） | 46 passed，7 个测试文件 |
+| 前端 `npm test`（Vitest + Testing Library） | 49 passed，7 个测试文件 |
 | 前端 `npm run typecheck` | 通过 |
 | 前端 `npm run lint` | 通过（0 error / 0 warning） |
 | 前端 `npm run build` | 通过，Next.js 16.2.6 production/standalone 构建 |
@@ -56,7 +56,8 @@
   完成后才推进基线；增量新应用即使暂时 `unavailable`/`retry` 也保持 FTS 行计数
   一致，且 FTS 可修复时不重建基础目录、不丢失 PICS 状态。
 - `test_readiness.py`：基础目录/搜索就绪与 PICS 补全/冷却解耦、空目录/FTS 缺失
-  fail-closed、`python -m pics_status` 部分进度和冷却输出。
+  fail-closed、`/ready` 只返回安全的 PICS 进度供前端提示、`python -m pics_status`
+  部分进度和冷却输出。
 - `test_db.py`：schema 5、新表/索引、格式拒绝且不改旧文件、名称优先级、FTS 重建、
   pending 退避与状态、事务回滚。
 - `test_worker.py`：worker 仅靠基础目录即可 bootstrap 就绪；基础目录失败不标记
@@ -66,6 +67,9 @@
 - 保留的 `test_matching.py`、`test_api.py`、`test_contract.py`、
   `test_deploy_config.py`、`test_backup_concurrent_publish.py` 覆盖匹配语义、API
   契约、部署静态检查和在线备份。
+- 前端 `game-matcher.test.tsx` 与 `api-routes.test.ts`：PICS 补全中显示
+  “正在准备本地化名字/可先搜索英文名或商店默认名称”提示与进度；`/api/catalog-status`
+  代理只暴露安全计数，未就绪时隐藏提示。
 
 ## 本机无法执行、需在目标环境补验
 
@@ -91,3 +95,5 @@
   创建该目录并写入，不再需要宿主机 `./logs` 绑定、`mkdir` 或 `chown`。
 - rc.19 起首次 PICS 补全完成前不再被持续到达的 Steam 增量窗口抢占；基线仍在首个
   补全批次前记录，补全完成后再追平基线以来的所有变更。
+- rc.20 起前端在后台补全未完成时显示本地化名字准备提示；同一 `/ready` 响应提供
+  `pics` 进度计数，基础目录/FTS 完成后 API 即可按英文或商店默认名搜索。

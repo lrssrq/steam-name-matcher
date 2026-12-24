@@ -1,5 +1,6 @@
 import type {
   ApiErrorShape,
+  CatalogPicsProgress,
   PublicServerConfig,
   SearchBatchRequestItem,
   SearchBatchResponse,
@@ -98,6 +99,47 @@ export async function verifyTurnstile(token: string): Promise<void> {
     cache: "no-store",
   });
   if (!res.ok) throw await responseError(res);
+}
+
+export async function fetchCatalogStatus(
+  signal?: AbortSignal,
+): Promise<CatalogPicsProgress> {
+  const res = await fetch("/api/catalog-status", { cache: "no-store", signal });
+  if (!res.ok) {
+    throw new ApiError(502, {
+      code: "catalog_status_unavailable",
+      message: "无法读取目录准备状态。",
+    });
+  }
+  const data = (await res.json()) as Partial<CatalogPicsProgress>;
+  const numericFields = [
+    "pending",
+    "complete",
+    "unavailable",
+    "retry",
+    "total",
+  ] as const;
+  if (
+    typeof data.available !== "boolean" ||
+    typeof data.enrichmentComplete !== "boolean" ||
+    numericFields.some(
+      (field) => typeof data[field] !== "number" || data[field] < 0,
+    )
+  ) {
+    throw new ApiError(502, {
+      code: "invalid_catalog_status_response",
+      message: "目录准备状态响应无效。",
+    });
+  }
+  return {
+    available: data.available,
+    enrichmentComplete: data.enrichmentComplete,
+    pending: data.pending as number,
+    complete: data.complete as number,
+    unavailable: data.unavailable as number,
+    retry: data.retry as number,
+    total: data.total as number,
+  };
 }
 
 export async function searchBatch(

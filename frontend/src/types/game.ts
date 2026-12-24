@@ -55,6 +55,16 @@ export interface RuntimeRateLimit {
   windowSeconds: number;
 }
 
+export interface CatalogPicsProgress {
+  available: boolean;
+  enrichmentComplete: boolean;
+  pending: number;
+  complete: number;
+  unavailable: number;
+  retry: number;
+  total: number;
+}
+
 export interface PublicServerConfig {
   configured: boolean;
   verified: boolean;

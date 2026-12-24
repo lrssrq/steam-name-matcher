@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: steam-name-matcher API
-  version: 1.0.0-rc.19
+  version: 1.0.0-rc.20
   description: |
     统一的接口契约：浏览器只调用 Next.js 的公开 `/api/*` 路由；Next.js 用
     `INTERNAL_API_TOKEN` 在 Compose 内网调用 Flask 的 `/search*`。Python 端口
@@ -144,7 +144,7 @@ paths:
   /ready:
     get:
       tags: [Internal]
-      summary: 内部就绪探针；worker 完成初始化和核对前返回 503 not_ready
+      summary: 基础目录与 FTS 发布后返回 200；pics 是后台补全进度，不影响就绪
       security: []
       responses:
         '200':
@@ -194,11 +194,21 @@ components:
         unique_queries: { type: integer, minimum: 1 }
     Readiness:
       type: object
-      required: [status]
+      required: [status, pics]
       properties:
         status: { const: ready }
         last_sync_success_at: { type: [string, 'null'] }
         last_sync_result: { type: [string, 'null'] }
+        pics:
+          type: object
+          required: [pending, complete, unavailable, retry, total, enrichment_complete]
+          properties:
+            pending: { type: integer, minimum: 0 }
+            complete: { type: integer, minimum: 0 }
+            unavailable: { type: integer, minimum: 0 }
+            retry: { type: integer, minimum: 0 }
+            total: { type: integer, minimum: 0 }
+            enrichment_complete: { type: boolean }
   responses:
     InvalidRequest:
       description: 请求格式或字段无效。

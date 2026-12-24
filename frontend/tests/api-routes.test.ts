@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GET as sessionGET } from "@/app/api/session/route";
+import { GET as catalogStatusGET } from "@/app/api/catalog-status/route";
 import { POST as verifyPOST } from "@/app/api/verify/route";
 import { GET as searchGET } from "@/app/api/search/route";
 import { POST as batchPOST } from "@/app/api/search/batch/route";
@@ -437,5 +438,59 @@ describe("single-query proxy and Turnstile verification", () => {
     expect(accepted.headers.get("set-cookie")).toContain("HttpOnly");
     expect(accepted.headers.get("set-cookie")).toContain("SameSite=strict");
     expect(accepted.headers.get("set-cookie")).toContain("Secure");
+  });
+});
+
+describe("catalog status proxy", () => {
+  it("returns safe PICS progress for the localized-name hint", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      expect(String(input)).toContain("/ready");
+      return backendResponse({
+        status: "ready",
+        pics: {
+          pending: 120,
+          complete: 30,
+          unavailable: 2,
+          retry: 1,
+          total: 153,
+          enrichment_complete: false,
+        },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await catalogStatusGET();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      available: true,
+      enrichmentComplete: false,
+      pending: 120,
+      complete: 30,
+      unavailable: 2,
+      retry: 1,
+      total: 153,
+    });
+  });
+
+  it("hides the hint when the base catalog is not ready", async () => {
+    const fetchMock = vi.fn(async () =>
+      backendResponse(
+        {
+          error: {
+            code: "not_ready",
+            message: "not ready",
+            reason: "catalog_not_ready",
+          },
+        },
+        503,
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await catalogStatusGET();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      available: false,
+      enrichmentComplete: false,
+    });
   });
 });

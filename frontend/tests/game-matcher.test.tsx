@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import GameMatcher from "@/components/game-matcher";
 import {
   ApiError,
+  fetchCatalogStatus,
   fetchSession,
   searchBatch,
   verifyTurnstile,
@@ -28,6 +29,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {
     ...actual,
+    fetchCatalogStatus: vi.fn(),
     fetchSession: vi.fn(),
     searchBatch: vi.fn(),
     verifyTurnstile: vi.fn(),
@@ -35,6 +37,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 });
 
 const mockedFetchSession = vi.mocked(fetchSession);
+const mockedFetchCatalogStatus = vi.mocked(fetchCatalogStatus);
 const mockedSearchBatch = vi.mocked(searchBatch);
 const mockedVerifyTurnstile = vi.mocked(verifyTurnstile);
 
@@ -113,9 +116,19 @@ async function clickSearchWhenEnabled() {
 
 beforeEach(() => {
   mockedFetchSession.mockReset();
+  mockedFetchCatalogStatus.mockReset();
   mockedSearchBatch.mockReset();
   mockedVerifyTurnstile.mockReset();
   mockedFetchSession.mockResolvedValue(RUNTIME_CONFIG);
+  mockedFetchCatalogStatus.mockResolvedValue({
+    available: true,
+    enrichmentComplete: true,
+    pending: 0,
+    complete: 280000,
+    unavailable: 10,
+    retry: 0,
+    total: 280010,
+  });
   mockedSearchBatch.mockImplementation(async (items) => resultsFor(items));
 });
 
@@ -358,5 +371,22 @@ describe("GameMatcher batch, manual selection and BBCode flow", () => {
     expect(help.textContent).toContain("同名不同 AppID 会列出多个精确候选");
     expect(help.textContent).toContain("会尝试模糊候选");
     expect(help.textContent).toContain("没有任何通过阈值的候选");
+  });
+
+  it("shows a localized-name preparation hint while PICS enrichment is pending", async () => {
+    mockedFetchCatalogStatus.mockResolvedValue({
+      available: true,
+      enrichmentComplete: false,
+      pending: 120_000,
+      complete: 20_000,
+      unavailable: 500,
+      retry: 12,
+      total: 140_512,
+    });
+    render(<GameMatcher />);
+    const hint = await screen.findByTestId("pics-progress-hint");
+    expect(hint).toHaveTextContent("正在准备本地化名字");
+    expect(hint).toHaveTextContent("搜索英文名或商店默认名称");
+    expect(hint).toHaveTextContent("已处理 20500 / 140512 个应用");
   });
 });

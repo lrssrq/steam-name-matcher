@@ -1,6 +1,6 @@
 # steam-name-matcher
 
-> 当前版本：**v1.0.0-rc.19**（两阶段目录架构，schema 5；只使用全新卷）。
+> 当前版本：**v1.0.0-rc.20**（两阶段目录架构，schema 5；只使用全新卷）。
 
 Steam 名称匹配工具：粘贴每行一个游戏名，自动或手动选择 Steam 游戏，并生成
 `[url=...]游戏名[/url]` BBCode。
@@ -37,6 +37,9 @@ Steam PICS / GetAppList ───────────────> worker.py
   恢复状态保存在 `state` 中，重启后继续遵守冷却截止时间。
 - 原始 PICS 诊断统计（响应分片、`empty_buffer`、声明大小/实际 buffer、有效名称
   比例等）写入 `/data/logs/pics-diagnostics.jsonl`，只记录白名单数值和脱敏 AppID 样本。
+- `/ready` 的 `pics` 字段提供补全进度；前端在 PICS 尚未完成时显示“正在准备本地化
+  名字”，提示当前可先搜索英文名或商店默认名称。基础目录与 FTS 就绪后 API 即可
+  按 `store_name` 搜索，不等待后台本地化补全。
 - Steam CM 仅通过 `steam-rv` 的 WebSocket 连接工作；CM 节点按负载选择、失败冷却
   并在单轮最多尝试 3 个，首轮优先分散主机并尽量包含一个 443 节点。
   `USE_PROXY=true` 时，Steam Web API 与 WebSocket 共用 `HTTP_PROXY`，支持 `http://`

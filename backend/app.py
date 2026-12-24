@@ -136,11 +136,17 @@ def create_app() -> Flask:
                 retryable=True,
                 reason=reason,
             )
+        pics_counts = db.get_pics_counts()
         return jsonify(
             {
                 "status": "ready",
                 "last_sync_success_at": db.get_state("last_sync_success_at"),
                 "last_sync_result": db.get_state("last_sync_result"),
+                "pics": {
+                    **pics_counts,
+                    "total": sum(pics_counts.values()),
+                    "enrichment_complete": pics_counts["pending"] == 0,
+                },
             }
         )
 
